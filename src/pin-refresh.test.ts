@@ -3,10 +3,12 @@
 /**
  * A pin written before plugin-qualify 0.17.3 holds an LV2's binary, plugin TTL and manifest, not the preset files its
  * manifest names; plugin-hostd 0.15.0 checks those too, and answers -509 until the plugin is qualified again
- * (plugin-qualify#239). refreshPins brings every pin's files up to the ones plugin-hostd names, measuring nothing and
+ * (plugin-qualification#239). refreshPins brings every pin's files up to the ones plugin-hostd names, measuring nothing and
  * keeping the verdict when no file both lists hold changed. Arms: the refresh itself with a stand-in --pin-files; the
  * --refresh-pins run writing the pin file; and the real plugin-hostd refusing the old pin (-509) and adding the
- * refreshed one, which needs PLUGIN_HOSTD and PLUGIN_HOSTD_FAKE_HOST and skips visibly without them off CI.
+ * refreshed one, which needs PLUGIN_HOSTD and PLUGIN_HOSTD_FAKE_HOST and skips by name without them, on CI too: CI
+ * installs no plugin-hostd-tests (plugin-hostd builds on this package's contract: a release cycle). The refresh itself and
+ * the real --pin-files are held by the arms above.
  */
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -135,7 +137,7 @@ describe("refreshPins: a pin from before 0.17.3, brought up to plugin-hostd's fi
     expect(logs).toEqual([`${URI}: pin files refreshed, presets.ttl added`]);
   });
 
-  it("says why a pin was not refreshed when plugin-hostd cannot name its files (plugin-qualify#316)", () => {
+  it("says why a pin was not refreshed when plugin-hostd cannot name its files (plugin-qualification#316)", () => {
     const dir = bundle("refresh-silent");
     const logs: string[] = [];
     const before = stateOf(dir, oldPin(dir));
@@ -200,7 +202,7 @@ let live: string | undefined;
 const liveBundle = (): string => (live ??= bundle("refresh-e", LIVE_LV2));
 
 describe("plugin-hostd on a pin from before 0.17.3, and on the same pin refreshed", () => {
-  it("is given an LV2 path that names the plugin in its bundle alone (plugin-qualify#50)", () => {
+  it("is given an LV2 path that names the plugin in its bundle alone (plugin-qualification#50)", () => {
     // the arms above leave bundles naming the same plugin, refresh-b's with its binary rewritten: a daemon that met
     // that one first collected other files than the pin's, refreshPins kept the old pin, and the add answered -509
     const dir = liveBundle();
@@ -209,7 +211,7 @@ describe("plugin-hostd on a pin from before 0.17.3, and on the same pin refreshe
 
   it("refuses the old pin with -509 and adds the refreshed one", async (ctx) => {
     if (HOSTD === undefined || FAKE_HOST === undefined) {
-      if (process.env["CI"]) throw new Error("PLUGIN_HOSTD and PLUGIN_HOSTD_FAKE_HOST are needed: CI installs plugin-hostd and plugin-hostd-tests");
+      // a visible skip by name, on CI too: the daemon's fake worker (plugin-hostd-tests) is not installed by this repository's CI: plugin-hostd builds on this package's contract, so installing its tests here is a release cycle (dep-graph gate; owner rulings 2026-12-17/18). The daemon's own pin rules are plugin-hostd's tests (tests/daemon_test.py)
       ctx.skip("needs plugin-hostd 0.15.0 and its fake worker: PLUGIN_HOSTD, PLUGIN_HOSTD_FAKE_HOST (plugin-hostd-tests)");
     }
     const dir = liveBundle();

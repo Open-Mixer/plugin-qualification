@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Pau Aliagas <linuxnow@gmail.com>
-/** `{ floor, ceiling }` read from the spec's `pkgconfig(clap)` constraint, or null if absent. */
+/** `{ floor, ceiling }` read from the spec's `clap-devel` build requirement, or null if absent. */
 export function specClapRange(spec: string): { floor: string; ceiling: string } | null;
 /** `{ floor, ceiling }` read from `debian/control`'s `clap-headers` constraint, or null if absent. */
 export function controlClapRange(control: string): { floor: string; ceiling: string } | null;

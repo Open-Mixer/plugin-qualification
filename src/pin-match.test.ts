@@ -11,6 +11,7 @@ import { describe, expect, it } from "vitest";
 import { matchStored, pinOfStored, storedUri } from "./pin-match.js";
 import type { StoredResult } from "./qualification-store.js";
 import type { SyncItem } from "./qualify-sync.js";
+import { clapAddress } from "./hosting-suitability.js";
 
 const sha = (c: string): string => c.repeat(64);
 /** plugin-hostd's pin list for the item, as the test says it is. */
@@ -25,7 +26,7 @@ function result(over: Partial<StoredResult> & { files: { path: string; sha256: s
   } as StoredResult;
 }
 
-const clapItem = (root: string): SyncItem => ({ key: `clap:${root}/x.clap`, format: "clap", root, files: ["x.clap"] });
+const clapItem = (root: string): SyncItem => ({ key: clapAddress(`${root}/x.clap`), format: "clap", root, files: ["x.clap"] });
 const lv2Item = (files: string[]): SyncItem => ({ key: "lv2:urn:amp", format: "lv2", root: "/b/amp.lv2", files, uri: "urn:amp" });
 const CELLS = [{ rate: 48000, quantum: 512 }];
 

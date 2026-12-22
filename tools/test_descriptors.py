@@ -52,6 +52,20 @@ class Directory(unittest.TestCase):
         self.assertEqual(d.descriptor_dir(env={"XDG_STATE_HOME": ""}, home="/home/u"), "/home/u/.local/state/omx/descriptors")
 
 
+class DuplicateSymbol(unittest.TestCase):
+    """The first symbol held twice names the port nothing can address (plugin-qualification#27)."""
+
+    def test_the_smallest_symbol_held_twice(self):
+        self.assertEqual(d.duplicate_symbol(["b", "a", "b", "a", "c"]), "a")
+
+    def test_none_when_every_symbol_is_unique(self):
+        self.assertIsNone(d.duplicate_symbol(iter(["a", "b"])))
+
+    def test_one_string_is_refused(self):
+        with self.assertRaises(TypeError):
+            d.duplicate_symbol("aa")
+
+
 class FileName(unittest.TestCase):
     """`<id>@<version>-<sha256 first 12>.json`: the binary's hash keys which file describes it."""
 
@@ -408,10 +422,10 @@ class Lv2RoundTrip(unittest.TestCase):
         self.assertEqual(self.refused, [])
         self.assertEqual(sorted(self.docs()), sorted(u for u in self.rows if u != self.EQ10QS))
         # activate-reads, needs-display and abi-breaker joined the 16, synth-attack and synth-delay the 19,
-        # eq10qm and eq10qs (plugin-qualify#27) the 21, and synth-late, synth-input, synth-thru and synth-sweep
-        # (plugin-qualify#21, the instruments' notes) the 27, and stepped (host-faithfulness.lv2, plugin-qualify#29: an
-        # integer port and a toggled port, never sent a value between) the 28, synth-crash (plugin-qualify#28: an
-        # instrument that dies past 32 notes in a block) the 29, and synth-decay (plugin-qualify#26: a voice that ends
+        # eq10qm and eq10qs (plugin-qualification#27) the 21, and synth-late, synth-input, synth-thru and synth-sweep
+        # (plugin-qualification#21, the instruments' notes) the 27, and stepped (host-faithfulness.lv2, plugin-qualification#29: an
+        # integer port and a toggled port, never sent a value between) the 28, synth-crash (plugin-qualification#28: an
+        # instrument that dies past 32 notes in a block) the 29, and synth-decay (plugin-qualification#26: a voice that ends
         # 100 ms after its note on) the 30, and worker-allocates (D20, #53: the rt-safe bundle under another uri, with a thread
         # of its own that allocates while run() spins) the 31
         self.assertEqual(len(self.rows), 31)

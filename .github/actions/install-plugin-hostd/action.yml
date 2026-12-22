@@ -1,9 +1,11 @@
-name: Install plugin-hostd and its fake worker
-description: plugin-hostd and its fake worker, from the OpenMixer channel, for the pins-file test.
+name: Install plugin-hostd
+description: plugin-hostd and its contract packages, from the OpenMixer channel, for the grid's live arms and the pin files test.
 
-# Shared by ci.yml and publish.yml: both run the whole suite, and the pins-file test starts the real daemon on a
-# qualified pins file. Their jobs run in a fedora:45 container with the OpenMixer channel added: the channel serves
-# plugin-hostd for Fedora x86_64 at every release.
+# Used by ci.yml's suite, in its fedora:45 container with the OpenMixer channel added (the channel serves plugin-hostd for
+# Fedora x86_64 at every release): the grid's live arms run the installed plugin-hostd-probe, and the pin refresh asks the
+# installed daemon for a plugin's pin files (--pin-files). The daemon's tests package (its fake worker) is not installed:
+# plugin-hostd builds on this package's contract, so installing its tests here made each release wait on the other (the
+# dep-graph gate's release cycle, owner rulings 2026-12-17/18); the arms that need the fake worker skip by name.
 # src/workflows-agree.test.ts fails if a workflow stops using this action.
 
 runs:
@@ -13,8 +15,8 @@ runs:
       shell: bash
       run: |
         set -euo pipefail
-        # the packages packaging/plugin-qualify.spec requires, as the channel serves them
-        dnf install -y --setopt=install_weak_deps=False plugin-hostd plugin-hostd-tests \
+        # the packages packaging/plugin-qualification.spec requires, as the channel serves them
+        dnf install -y --setopt=install_weak_deps=False plugin-hostd \
           plugin-hostd-contract plugin-hostd-protocol-contract
         # the qualification domain is plugin-hostd-contract's: the ordinary test run reads it at the installed place, so
         # a plugin-hostd without it fails here by name, not in the first test
@@ -22,4 +24,3 @@ runs:
         echo "PLUGIN_HOSTD=/usr/bin/plugin-hostd" >> "$GITHUB_ENV"
         # the runner is here now, so src/grid-runs.test.ts fails its live arms instead of skipping them
         echo "OMX_PROBE_RUNNER_REQUIRED=1" >> "$GITHUB_ENV"
-        echo "PLUGIN_HOSTD_FAKE_HOST=/usr/libexec/plugin-hostd/tests/fake-host" >> "$GITHUB_ENV"

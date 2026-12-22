@@ -5,7 +5,7 @@
 // Check package.json's repository.url against the repository a workflow runs in. npm's provenance
 // check refuses a publish when they differ (E422: "repository.url" expected to match the repository
 // named by provenance) — this catches the mismatch on a pull request, before a tag ever reaches npm
-// (openmixer/plugin-qualify#34: v0.20.2 named OpenMixer and npm refused it).
+// (openmixer/plugin-qualification#34: v0.20.2 named OpenMixer and npm refused it).
 //
 //   GITHUB_REPOSITORY=<owner>/<repo> node packaging/check-repository.mjs
 import { readFileSync } from "node:fs";
@@ -13,10 +13,24 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isMain } from "@openmixer/omx-contract/entry";
 
-/** null when `pkg.repository.url` (git+ prefix aside) names `githubRepository`; the failure message otherwise. */
+// The development fork (Open-Mixer-dev, on the forge) publishes nothing to npm: its code releases as Open-Mixer/<same
+// name>, so a run there is measured against that repository and the field is still checked on every forge run.
+const DEV_OWNER = "Open-Mixer-dev/";
+const RELEASE_OWNER = "Open-Mixer/";
+
+/** null when `pkg.repository.url` (git+ prefix aside) names `githubRepository`, or for the development fork the
+ * repository it releases as; the failure message otherwise.
+ * PRE: `githubRepository` is <owner>/<repo>; `pkg` is a parsed package.json (repository may be absent).
+ * POST: returns null or the one-line failure naming the field, the repository compared against and GITHUB_REPOSITORY;
+ * the repository compared against is never the development fork's (a fork-owned url can never pass); reads nothing else. */
 export function checkRepository(pkg, githubRepository) {
+  if (typeof githubRepository !== "string" || !/^[^/\s]+\/[^/\s]+$/.test(githubRepository)) {
+    throw new TypeError(`checkRepository: GITHUB_REPOSITORY is not <owner>/<repo>: ${JSON.stringify(githubRepository)}`);
+  }
   const url = pkg.repository?.url ?? "";
-  const want = `https://github.com/${githubRepository}.git`;
+  const released = githubRepository.startsWith(DEV_OWNER) ? RELEASE_OWNER + githubRepository.slice(DEV_OWNER.length) : githubRepository;
+  if (released.startsWith(DEV_OWNER)) throw new Error(`checkRepository: POST: ${githubRepository} was compared as the development fork`);
+  const want = `https://github.com/${released}.git`;
   const got = url.replace(/^git\+/, "");
   if (got === want) return null;
   return `package.json: "repository.url" is "${url}", expected to match "${want}" (GITHUB_REPOSITORY=${githubRepository})`;

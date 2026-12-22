@@ -5,7 +5,10 @@
  * with the daemon's own rules, and the worse verdict wins. The live test qualifies a fixture plugin into a pins file
  * (the native build, as `clap-qualify.test.ts`). The daemon test starts plugin-hostd on that file in a `pins_dir` and
  * require_pins on, adds the plugin with no `pin_set`, and corrupts one hash to get -509; it needs `PLUGIN_HOSTD` and
- * `PLUGIN_HOSTD_FAKE_HOST` (plugin-hostd's `tests/fake-host`) and skips visibly without them off CI; under CI their absence fails the test (the workflow installs plugin-hostd and plugin-hostd-tests).
+ * `PLUGIN_HOSTD_FAKE_HOST` (plugin-hostd's `tests/fake-host`) and skips by name without them, on CI too: CI installs no
+ * plugin-hostd-tests (plugin-hostd builds on this package's contract, so it would be a release cycle). The daemon's side,
+ * pins_d admitting a pin, -509 on a corrupt hash, -508 with none, a quoted uri with a space, is plugin-hostd's own
+ * tests/daemon_test.py; the writer's side, the line the daemon reads, is held by the pure tests above.
  */
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -38,6 +41,7 @@ import { parseQualifyArgs, type QualifyVerdict } from "./qualify-cli.js";
 import { QUALIFY_OPTIONS } from "./qualify-options.js";
 import { clapQualifyToolPath, rtInterposePath } from "./tool-paths.js";
 import { QUALIFY_RATES } from "./qualify-declarations.js";
+import { CLAP_PREFIX, clapAddress, clapKey } from "./hosting-suitability.js";
 
 const PKG = join(dirname(fileURLToPath(import.meta.url)), "..");
 const FIXTURES = join(PKG, "native", "build", "fixtures");
@@ -79,7 +83,7 @@ describe("pinLine — hostd's pin_set line", () => {
         verdict: "in-process",
       }),
     );
-    expect(line).toBe(`pin_set clap:/p/x.clap#id a/y.bin=${C},x.clap=${A} omx-layout/1:${B} verdict=in-process`);
+    expect(line).toBe(`pin_set ${clapAddress("/p/x.clap", "id")} a/y.bin=${C},x.clap=${A} omx-layout/1:${B} verdict=in-process`);
   });
 
   it("has no verdict word when the run has no opinion, and no line at all for a block that is no whole pin", () => {
@@ -110,13 +114,15 @@ describe("pinKeyOf — hostd's key of a plugin, one place", () => {
 
 describe("a word with a space in it", () => {
   const spaced = (path: string): PinEntry => ({
-    uri: `clap:/p/My Plugins/${path}#id`,
+    uri: clapAddress(`/p/My Plugins/${path}`, "id"),
     integrity: { files: [{ path, sha256: A }], layout: { scheme: "omx-layout/1", sha256: B } },
     verdict: "isolated",
   });
 
-  it("is written as a quoted word, the protocol's: the uri of a path with a space is one word", () => {
-    expect(pinLine(spaced("x.clap"))).toBe(`pin_set "clap:/p/My Plugins/x.clap#id" x.clap=${A} omx-layout/1:${B} verdict=isolated`);
+  it("is one bare word, the path percent-encoded by the protocol's codec: the uri of a path with a space is one word", () => {
+    expect(pinLine(spaced("x.clap"))).toBe(`pin_set ${clapAddress("/p/My Plugins/x.clap", "id")} x.clap=${A} omx-layout/1:${B} verdict=isolated`);
+    expect(clapPinUri("/p/My Plugins/x.clap", clapKey("id")), "the prober's address is the codec's, never the path as it is").toBe("clap:/p/My%20Plugins/x.clap#id");
+    expect(clapPinUri("/p/100%/x.clap", clapKey("id")), "a '%' in the path is escaped, as plugin-hostd decodes it").toBe("clap:/p/100%25/x.clap#id");
   });
 
   it("a file inside the bundle with a space, a comma or an equals sign is refused by name: a pinned path cannot hold the separators of a pin's words", () => {
@@ -131,7 +137,7 @@ describe("a word with a space in it", () => {
 
   it("round-trips through parsePinLine to the entry it came from, a quote and a backslash in the directory included", () => {
     for (const dir of ["My Plugins", 'My "Best" Plugins', "back\\slash dir", "a  b"]) {
-      const e: PinEntry = { ...spaced("x.clap"), uri: `clap:/p/${dir}/x.clap#id` };
+      const e: PinEntry = { ...spaced("x.clap"), uri: clapAddress(`/p/${dir}/x.clap`, "id") };
       const p = parsePinLine(pinLine(e)!)!;
       expect(p).toEqual({ uri: e.uri, files: e.integrity.files, layout: e.integrity.layout, verdict: "isolated" });
     }
@@ -140,9 +146,9 @@ describe("a word with a space in it", () => {
   it("is in the file pinsFile writes, and the uri of the line is the same word the sync compares", () => {
     const file = pinsFile([spaced("x.clap"), entry("clap:/p/x.clap#id")]);
     expect(file.refused).toEqual([]);
-    expect(file.written).toEqual(["clap:/p/My Plugins/x.clap#id", "clap:/p/x.clap#id"]);
+    expect(file.written).toEqual([clapAddress("/p/My Plugins/x.clap", "id"), "clap:/p/x.clap#id"]);
     const lines = file.text.split("\n").filter((l) => l !== "" && !l.startsWith("#"));
-    expect(lines.map((l) => pinLineUri(l))).toEqual(["clap:/p/My Plugins/x.clap#id", "clap:/p/x.clap#id"]);
+    expect(lines.map((l) => pinLineUri(l))).toEqual([clapAddress("/p/My Plugins/x.clap", "id"), "clap:/p/x.clap#id"]);
   });
 
   it("a control character or a word that ends in a backslash inside quotes cannot be a word, and is refused by name", () => {
@@ -256,7 +262,7 @@ describe("the entries of a run", () => {
   const doc = (host: string, rating: RtSafetyDocument["verdict"]["rating"], pinned = true): RtSafetyDocument =>
     ({
       schema: "plugin-qualify/rt-safety/1",
-      plugin: { uri: `urn:clap:${SAFE_ID}`, format: "clap", binary: { path: "rel/x.clap", sha256: A } },
+      plugin: { uri: clapKey(SAFE_ID), format: "clap", binary: { path: "rel/x.clap", sha256: A } },
       console: host,
       verdict: { rating, rtSafe: rating === "suitable", reasons: [] },
       measured: {
@@ -270,8 +276,8 @@ describe("the entries of a run", () => {
   it("a CLAP document is pinned by its file and id, with the verdict of the host asked about only", () => {
     const entries = clapPinEntries([doc("console", "suitable"), doc("jalv", "unsuitable")], "console");
     expect(entries).toHaveLength(1);
-    expect(entries[0]!.uri).toBe(clapPinUri("rel/x.clap", `urn:clap:${SAFE_ID}`));
-    expect(entries[0]!.uri).toMatch(new RegExp(`^clap:/.*/rel/x\\.clap#${SAFE_ID}$`));
+    expect(entries[0]!.uri).toBe(clapPinUri("rel/x.clap", clapKey(SAFE_ID)));
+    expect(entries[0]!.uri).toMatch(new RegExp(`^${CLAP_PREFIX}/.*/rel/x\\.clap#${SAFE_ID}$`));
     expect(entries[0]!.verdict).toBe("in-process");
   });
 
@@ -335,7 +341,7 @@ function live(name: string, body: () => void | Promise<void>): void {
 }
 
 function pinsOf(clap: string, id: string | undefined): { text: string; entries: PinEntry[] } {
-  const pass = qualifyClapTargets([{ format: "clap", uri: `urn:clap:${id ?? SAFE_ID}`, binaryPath: clap }], {
+  const pass = qualifyClapTargets([{ format: "clap", uri: clapKey(id ?? SAFE_ID), binaryPath: clap }], {
     rates: QUALIFY_RATES,
     profiles: [OPENMIXER_CONSOLE_PROFILE],
   });
@@ -350,7 +356,7 @@ describe("a fixture plugin qualified into a pins file", () => {
     const lines = text.split("\n").filter((l) => l !== "" && !l.startsWith("#"));
     expect(lines).toHaveLength(1);
     const pin = parsePinLine(lines[0]!)!;
-    expect(pin.uri).toBe(clapPinUri(SAFE, `urn:clap:${SAFE_ID}`));
+    expect(pin.uri).toBe(clapPinUri(SAFE, clapKey(SAFE_ID)));
     expect(pin.files).toContainEqual({ path: "rt-safe.clap", sha256: sha256(SAFE) });
     expect(pin.layout.scheme).toBe("omx-layout/1");
     expect(pin.verdict).toBe("in-process");
@@ -371,8 +377,7 @@ describe("plugin-hostd on the file, with require_pins on and no pin_set", () => 
   it("adds the qualified plugin, and refuses it with -509 when one hash of the file is corrupt", async (ctx) => {
     if (!BUILT && process.env["CI"]) throw new Error("native/build is needed and CI builds it");
     if (HOSTD === undefined || FAKE_HOST === undefined) {
-      if (process.env["CI"]) throw new Error("PLUGIN_HOSTD and PLUGIN_HOSTD_FAKE_HOST are needed: CI installs plugin-hostd and plugin-hostd-tests");
-      // a visible skip, never a pass, off CI
+      // a visible skip by name, on CI too: the daemon's fake worker (plugin-hostd-tests) is not installed by this repository's CI: plugin-hostd builds on this package's contract, so installing its tests here is a release cycle (dep-graph gate; owner rulings 2026-12-17/18). The daemon's own pin rules are plugin-hostd's tests (tests/daemon_test.py)
       ctx.skip("needs plugin-hostd with pins_dir and its fake worker: PLUGIN_HOSTD, PLUGIN_HOSTD_FAKE_HOST (plugin-hostd-tests)");
     }
     if (!BUILT) ctx.skip("native/build is missing: make -C native deps all");
@@ -386,7 +391,7 @@ describe("plugin-hostd on the file, with require_pins on and no pin_set", () => 
     writeFileSync(good, pinsFile(forFake).text);
     const bad = join(scratch, "pins.bad");
     writeFileSync(bad, readFileSync(good, "utf8").replace(sha256(SAFE).slice(0, 4), sha256(SAFE).startsWith("0000") ? "ffff" : "0000"));
-    const uri = clapPinUri(SAFE, `urn:clap:${SAFE_ID}`);
+    const uri = clapPinUri(SAFE, clapKey(SAFE_ID));
     const base = { mod_host: FAKE_HOST!, clap_host: FAKE_HOST!, state_root: scratch, require_pins: 1, pin_mode: "strict", pin_store: join(scratch, "no-store") };
 
     const withGood = await daemon({ ...base, pins_dir: pinsDirOf(good) });
@@ -421,7 +426,7 @@ describe("plugin-hostd on a plugin under a directory with a space in its name", 
   it("takes the pin as the one line the sync sends and adds the plugin by its uri, quoted", async (ctx) => {
     if (!BUILT && process.env["CI"]) throw new Error("native/build is needed and CI builds it");
     if (HOSTD === undefined || FAKE_HOST === undefined) {
-      if (process.env["CI"]) throw new Error("PLUGIN_HOSTD and PLUGIN_HOSTD_FAKE_HOST are needed: CI installs plugin-hostd and plugin-hostd-tests");
+      // a visible skip by name, on CI too: the daemon's fake worker (plugin-hostd-tests) is not installed by this repository's CI: plugin-hostd builds on this package's contract, so installing its tests here is a release cycle (dep-graph gate; owner rulings 2026-12-17/18). The daemon's own pin rules are plugin-hostd's tests (tests/daemon_test.py)
       ctx.skip("needs plugin-hostd with its fake worker: PLUGIN_HOSTD, PLUGIN_HOSTD_FAKE_HOST (plugin-hostd-tests)");
     }
     if (!BUILT) ctx.skip("native/build is missing: make -C native deps all");
@@ -430,7 +435,7 @@ describe("plugin-hostd on a plugin under a directory with a space in its name", 
     const spaced = join(dir, "rt-safe.clap");
     copyFileSync(SAFE, spaced);
     const { entries } = pinsOf(spaced, SAFE_ID);
-    const uri = clapPinUri(spaced, `urn:clap:${SAFE_ID}`);
+    const uri = clapPinUri(spaced, clapKey(SAFE_ID));
     expect(uri).toContain("My Plugins");
     const fakeLayout = spawnSync(FAKE_HOST!, ["-L"], { encoding: "utf8" }).stdout.trim();
     const [scheme, layoutSha] = [fakeLayout.slice(0, fakeLayout.lastIndexOf(":")), fakeLayout.slice(fakeLayout.lastIndexOf(":") + 1)];

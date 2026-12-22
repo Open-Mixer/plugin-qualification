@@ -25,17 +25,20 @@ import {
   POOL_MIN_GAIN,
   POOL_RESULT,
   POOL_STEP,
+  asksForPool,
   judgePoolRun,
   owesPool,
   pinAfterPool,
   poolWordOf,
   spawnedPoolRunner,
+  watchOnHelpers,
   withPoolStep,
   completePool,
   type PoolRunFacts,
   type PoolWindowFacts,
 } from "./qualify-pool.js";
 import { hostdSearchEnv } from "./qualify-sync.js";
+import { clapAddress, clapAddressParts } from "./hosting-suitability.js";
 
 const CELL = { rate: 48000, quantum: 128 };
 const win = (over: Partial<PoolWindowFacts> = {}): PoolWindowFacts => ({ alive: true, workers: 1, xruns: 0, finite: true, silent: false, dspLoad: 40, poolOfWorker: "qualified", ...over });
@@ -151,7 +154,7 @@ describe("the pin follows the step", () => {
   it("cores and off become the pin's pool word, and the line carries it after the verdict", () => {
     const granted = pinAfterPool(pin({ verdict: "isolated" }), judgePoolRun(FASTER))!;
     expect(granted.pool).toBe("cores");
-    expect(pinLine(granted)).toBe(`pin_set clap:/p/x.clap#id x.clap=${A} omx-layout/1:${B} verdict=isolated pool=cores`);
+    expect(pinLine(granted)).toBe(`pin_set ${clapAddress("/p/x.clap", "id")} x.clap=${A} omx-layout/1:${B} verdict=isolated pool=cores`);
     expect(pinAfterPool(pin({ verdict: "isolated" }), judgePoolRun({ ...FASTER, on: win({ dspLoad: 39, poolOfWorker: "on" }) }))!.pool).toBe("off");
   });
 
@@ -209,13 +212,13 @@ describe("what owes the step", () => {
  * sync's clap_path is (hostdSearchEnv); plugin-hostd from 0.20.1 refuses a first use outside its search path (-508). */
 const onItsClapPath = (uri: string): NodeJS.ProcessEnv => ({
   ...process.env,
-  ...hostdSearchEnv({ lv2Dirs: [], clapDirs: [dirname(uri.slice("clap:".length).split("#")[0]!)] }),
+  ...hostdSearchEnv({ lv2Dirs: [], clapDirs: [dirname(clapAddressParts(uri)!.path)] }),
 });
 
 describe("the step itself, on a private server, under a real plugin-hostd with omx-clap-host's pool", () => {
   const FIXTURES = join(dirname(fileURLToPath(import.meta.url)), "..", "native", "build", "fixtures");
   const installed = (tool: string): boolean => spawnSync("sh", ["-c", `command -v ${tool}`]).status === 0;
-  const uri = (file: string, id: string): string => `clap:${join(FIXTURES, file)}#org.freemixer.plugin-qualify.fixture.${id}`;
+  const uri = (file: string, id: string): string => clapAddress(join(FIXTURES, file), `org.freemixer.plugin-qualify.fixture.${id}`);
   const ready = existsSync(join(FIXTURES, "pool-synth.clap")) && installed("jackd") && installed("plugin-hostd") && installed("omx-clap-host");
   const run = (file: string, id: string): PoolRunFacts => spawnedPoolRunner()(uri(file, id), CELL, onItsClapPath(uri(file, id)));
   /**
@@ -288,7 +291,7 @@ describe("the step itself, on a private server, under a real plugin-hostd with o
     need(ctx);
     const clap = process.env["OMX_TEST_POOL_VOICE"];
     if (clap === undefined) return ctx.skip("OMX_TEST_POOL_VOICE names omx-plugins' build/omx-test-pool-voice.clap: no release carries it yet");
-    const { facts, step, tries } = granted(clap, "org.openmixer.test-pool-voice", (f, i) => `clap:${f}#${i}`);
+    const { facts, step, tries } = granted(clap, "org.openmixer.test-pool-voice", (f, i) => clapAddress(f, i));
     if (step.code === POOL_CODE.helpersIdle) return ctx.skip(`this omx-clap-host holds the pool and its helpers ran no task: ${JSON.stringify(facts.on)}`);
     expect(step.result, JSON.stringify({ facts, step, tries })).toBe(POOL_RESULT.cores);
   });
@@ -330,5 +333,19 @@ describe("the completion of a record already judged", () => {
     expect(completePool(store, key, notRun, "u", CELL, runner, {})?.step.result).toBe(POOL_RESULT.cores);
     expect(store.record(key)!.run?.steps.filter((s) => s.step === POOL_STEP)).toHaveLength(1);
     expect(ran).toBe(1);
+  });
+});
+
+describe("the prober's two pool questions refuse what they cannot ask, never throw", () => {
+  const ADDRESS = "clap:/nowhere/x.clap#x.id";
+  it("asksForPool: no CLAP id, or a prober that fails, is undefined", () => {
+    expect(asksForPool("/bin/true", "lv2:urn:x", {})).toBeUndefined();
+    expect(asksForPool("/bin/false", ADDRESS, {})).toBeUndefined();
+    expect(asksForPool("/bin/true", ADDRESS, {}), "an exit 0 with no JSON is no answer").toBeUndefined();
+  });
+  it("watchOnHelpers: no CLAP id, or a prober that fails, is a problem named", () => {
+    expect(watchOnHelpers("/bin/true", "", "lv2:urn:x", CELL, {})).toEqual({ problem: "lv2:urn:x is no clap uri" });
+    const failed = watchOnHelpers("/bin/false", "", ADDRESS, CELL, {});
+    expect("problem" in failed).toBe(true);
   });
 });

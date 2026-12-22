@@ -18,6 +18,7 @@ import { splitPathFlags } from "./hostd-search-path.support.js";
 import { fakeStore, type FakeStore } from "./store-fake.support.js";
 import { statePins } from "./sync-pins.support.js";
 import type { StoreRun } from "./qualification-store.js";
+import { clapAddressParts } from "./hosting-suitability.js";
 
 const scratch = mkdtempSync(join(tmpdir(), "queue-"));
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
@@ -53,7 +54,7 @@ function base(m: { root: string; plate: string; hall: string }): StoredRecord[] 
 }
 
 const hostdStandIn = (uri: string) => {
-  const path = uri.replace(/^clap:/, "").replace(/#.*$/, "");
+  const path = clapAddressParts(uri)!.path;
   return { status: 0, stdout: `root ${dirname(path)}\nfile ${basename(path)}\n`, stderr: "" };
 };
 

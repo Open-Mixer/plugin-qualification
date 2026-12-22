@@ -138,8 +138,15 @@ export interface Pipeline {
  * for. The cost pass reads whatever the latency passes produced, so a run measuring both
  * ends with one file carrying both — which is also why `finalCatalog` is a property of the
  * pipeline rather than a fixed name.
+ *
+ * PRE: `options.rates` holds at least one rate and `options.workDir` names a directory; a hosting dimension comes with
+ * `native` (the measurer and the interposer). Each is refused by a throw.
+ * POST: every step id appears once, and `latency-declared` and `latency-measured` are both there or neither, the declared
+ * pass first (checked).
  */
 export function buildPipeline(options: MeasureOptions, native?: HostingTools): Pipeline {
+  if (options.rates.length === 0) throw new Error("buildPipeline: no sample rate to measure at");
+  if (options.workDir === "") throw new Error("buildPipeline: no work directory");
   const steps: PipelineStep[] = [];
   const benchmark = join(options.toolDir, "benchmark.py");
   const rates = [...options.rates].sort((a, b) => a - b).join(",");
@@ -238,12 +245,17 @@ export function buildPipeline(options: MeasureOptions, native?: HostingTools): P
   }
 
   // a run of the prober's dimensions alone takes the pin too: a plugin measured with no integrity block cannot be pinned
-  // from its figures (plugin-qualify#316), and the measurer names the files without instantiating anything
+  // from its figures (plugin-qualification#316), and the measurer names the files without instantiating anything
   const pinned = !hosting && probed && native !== undefined && (options.plugins !== undefined || current !== undefined);
   if (pinned && native !== undefined) {
     steps.push({ id: "pin", command: native.tool, args: ["--pin"], perPlugin: true, produces: join(options.workDir, "pins.jsonl") });
   }
 
+  const ids = steps.map((s) => s.id);
+  const declaredAt = ids.indexOf("latency-declared");
+  const measuredAt = ids.indexOf("latency-measured");
+  if (new Set(ids).size !== ids.length || (declaredAt === -1) !== (measuredAt === -1) || declaredAt > measuredAt)
+    throw new Error(`buildPipeline: POST: the steps ${ids.join(", ")} repeat one or measure latency before reading the declared figure`);
   return {
     steps,
     ...(probed && current !== undefined ? { finalCatalog: current } : {}),

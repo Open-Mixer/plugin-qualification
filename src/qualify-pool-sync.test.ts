@@ -25,6 +25,7 @@ import { searchPathOf, splitPathFlags } from "./hostd-search-path.support.js";
 import { QualificationStore } from "./qualification-store.js";
 import { fakeStore } from "./store-fake.support.js";
 import { statePins } from "./sync-pins.support.js";
+import { clapAddressParts } from "./hosting-suitability.js";
 
 afterAll(removeDevices);
 
@@ -108,8 +109,8 @@ describe("--pool-only", () => {
       log: () => {},
     });
     expect(asked.length).toBeGreaterThan(0);
-    expect(asked.every((u) => u.startsWith("clap:"))).toBe(true);
-    const lv2 = d.pins().find((p) => !p!.uri.startsWith("clap:"));
+    expect(asked.every((u) => clapAddressParts(u) !== undefined)).toBe(true);
+    const lv2 = d.pins().find((p) => clapAddressParts(p!.uri) === undefined);
     expect(lv2).toBeDefined();
     expect(lv2).not.toHaveProperty("pool");
   });

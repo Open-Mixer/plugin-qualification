@@ -106,13 +106,48 @@ jobs:
 
       # the system python3, with python3-pytest from install-scanners
       - name: Python tools
+        # the qualification domain this tree ships (contract.d/qualification), read before any installed copy: the first
+        # release of plugin-qualification-contract has no installed copy to read
+        env:
+          OMX_CONTRACT_PATH: ${{ github.workspace }}/contract.d
         run: pnpm test:py
 
       - name: The packed package carries its build
         run: |
           set -euo pipefail
           pnpm pack --pack-destination "$RUNNER_TEMP/pack"
-          node packaging/check-tarball.mjs "$RUNNER_TEMP"/pack/openmixer-plugin-qualify-*.tgz
+          node packaging/check-tarball.mjs "$RUNNER_TEMP"/pack/openmixer-plugin-qualification-*.tgz
+
+  contract:
+    name: the qualification domain, its words and catalogs
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || vars.OMX_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 10
+    container:
+      image: fedora:45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: dnf install -y --setopt=install_weak_deps=False git make pkgconf-pkg-config
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - name: Add the OpenMixer channel
+        uses: Open-Mixer/.github/.github/actions/add-openmixer@openmixer-v1
+        with:
+          # a pull request into devel, or a dispatch off main, in a wave reads that wave's devel channel above staging (Open-Mixer/.github#329)
+          devel-channel: ${{ ((startsWith(github.event_name, 'pull_request') && github.base_ref == 'devel') || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main')) && vars.OMX_DEVEL_CHANNEL || '' }}
+          # and the wave's base wave below it, above staging: what the wave does not rebuild comes from there (.github#337)
+          devel-base: ${{ ((startsWith(github.event_name, 'pull_request') && github.base_ref == 'devel') || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main')) && vars.OMX_DEVEL_BASE || '' }}
+      # plugin-qualification-contract's domain (tests/contract/): installed by omx-contract-devel's installer, validated
+      # beside the domains it names (the pin domain, plugin-hostd-protocol-contract's; lv2 and clap, plugin-db-contract's
+      # and omx-clap-contract's) under omx-contract-data's schema
+      - run: dnf install -y --setopt=install_weak_deps=False python3-pytest omx-contract-devel omx-contract-data plugin-hostd-protocol-contract plugin-db-contract omx-clap-contract
+      - name: The qualification domain installs and holds its words and catalogs
+        run: |
+          set -euo pipefail
+          make check-contract
 
   # the test files of .github/container-tests.txt: they need plugin-hostd 0.21.0 and its contract package as system packages (the
   # qualification domain, describe) and omx-contract 3.20.2 and the qualification store's commands, which the channel serves for Fedora 45;
@@ -134,17 +169,26 @@ jobs:
           devel-channel: ${{ ((startsWith(github.event_name, 'pull_request') && github.base_ref == 'devel') || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main')) && vars.OMX_DEVEL_CHANNEL || '' }}
           # and the wave's base wave below it, above staging: what the wave does not rebuild comes from there (.github#337)
           devel-base: ${{ ((startsWith(github.event_name, 'pull_request') && github.base_ref == 'devel') || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main')) && vars.OMX_DEVEL_BASE || '' }}
-      - run: dnf install -y --setopt=install_weak_deps=False omx-contract omx-contract-devel omx-contract-data plugin-hostd-contract plugin-hostd
+      # nodejs-plugin-hostd-protocol: the identity codec src/hosting-suitability.ts re-exports (tools/link-installed.mjs)
+      - run: dnf install -y --setopt=install_weak_deps=False omx-contract omx-contract-devel omx-contract-data plugin-hostd-contract plugin-hostd nodejs-plugin-hostd-protocol
       # the store's reader and writer, and the contract packages whose domains the writer checks a record's words against
       - run: >-
           dnf install -y --setopt=install_weak_deps=False
           plugin-qualification-db plugin-qualification-db-write
           plugin-hostd-contract plugin-db-contract omx-clap-contract omx-dsp-contract
-      # the installed contract directory, qualification domain included (plugin-hostd-contract's): a writable copy the store
-      # contract tests use
+      # the qualification domain is this package's (plugin-qualification-contract, packaging/deps.txt moved:): installed from
+      # this tree at the installed place, over the copy plugin-hostd-contract shipped below 0.26.0, so the tests read the
+      # domain this release ships
+      - name: The qualification domain this package ships
+        run: |
+          dir="$(pkg-config --variable=contractdir omx-contract-domain 2>/dev/null || true)"
+          [ -n "$dir" ] || dir=/usr/share/omx-contract/contract.d
+          rm -rf "$dir/qualification"
+          make install-contract CONTRACTDIR="$dir"
+      # the installed contract directory, qualification domain included: a writable copy the store contract tests use
       - name: The store commands' contract directory
         run: |
-          dir="$(pkg-config --variable=contractdir libomx-domain 2>/dev/null || true)"
+          dir="$(pkg-config --variable=contractdir omx-contract-domain 2>/dev/null || true)"
           [ -n "$dir" ] || dir=/usr/share/omx-contract/contract.d
           mkdir -p /tmp/store-contract
           cp -a "$dir"/. /tmp/store-contract/
@@ -153,6 +197,8 @@ jobs:
         run: npm install -g pnpm@10.33.0
       - name: Install
         run: pnpm install --frozen-lockfile --ignore-scripts
+      # --ignore-scripts runs no build, so the installed nodejs-plugin-hostd-protocol is linked here, as the build links it
+      - run: node tools/link-installed.mjs
       # the suite reads the omx-contract installed above, not the registry's copy pnpm install fetched: a devel wave's
       # is staged, never on npm (npm publishes from a tag only); the package lands under /usr, not the Makefile's /usr/local
       - run: make link-packaged PREFIX=/usr
@@ -186,7 +232,9 @@ jobs:
           devel-channel: ${{ ((startsWith(github.event_name, 'pull_request') && github.base_ref == 'devel') || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main')) && vars.OMX_DEVEL_CHANNEL || '' }}
           # and the wave's base wave below it, above staging: what the wave does not rebuild comes from there (.github#337)
           devel-base: ${{ ((startsWith(github.event_name, 'pull_request') && github.base_ref == 'devel') || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main')) && vars.OMX_DEVEL_BASE || '' }}
-      - run: dnf install -y --setopt=install_weak_deps=False omx-contract omx-contract-data
+      # omx-contract-devel for its pkg-config file: the langpacks step finds the renames table (naming/modules.json) by
+      # `pkg-config --variable=clidir omx-contract`; without it the step reads no renames and holds the packs to no rule-6 path
+      - run: dnf install -y --setopt=install_weak_deps=False omx-contract omx-contract-devel omx-contract-data
       # an ordinary run builds against the channel: name where each omx package came from, refuse one from staging (D25,
       # plugin-hostd-protocol#27: a stale staged contract package outranked the channel)
       - name: Every omx package comes from the channel
@@ -207,9 +255,9 @@ jobs:
           esac
       - uses: Open-Mixer/.github/.github/actions/langpacks@openmixer-v1
         with:
-          name: plugin-qualify
+          name: plugin-qualification
           owner: plugin-qualify
-          spec: packaging/plugin-qualify.spec
+          spec: packaging/plugin-qualification.spec
           gate: tools/catalogs-gate.sh
           fill: 'false'
 
@@ -224,9 +272,9 @@ jobs:
       contents: write
     uses: Open-Mixer/.github/.github/workflows/langpacks-fill.yml@openmixer-v1
     with:
-      name: plugin-qualify
+      name: plugin-qualification
       owner: plugin-qualify
-      spec: packaging/plugin-qualify.spec
+      spec: packaging/plugin-qualification.spec
       gate: tools/catalogs-gate.sh
       # the codes are a bare item file: the gate script hands translate a vocabulary holding it, for a language too
       fill-command: tools/catalogs-gate.sh
@@ -250,3 +298,35 @@ jobs:
       staging: ${{ (startsWith(github.event_name, 'pull_request') && github.base_ref == 'devel') || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main') }}
       channel-level: ${{ ((startsWith(github.event_name, 'pull_request') && github.base_ref == 'devel') || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main')) && vars.OMX_DEVEL_CHANNEL || '' }}
       arm: false  # the arm64 DEBs build at release only; no Fedora aarch64 RPM
+
+  # THE PLUGINS IN THE HOST, END TO END (owner ruling 2026-12-17, a test lives in the repository of what it checks;
+  # Open-Mixer/plugin-qualification#309, from omx-plugins' tests/daemon, whose daemon job it replaces): the real omx-comp,
+  # omx-eq8 and omx-eq32 behind the installed plugin-hostd over jack, curve_points held bit for bit to omx-dsp's
+  # omx_curve_points over the param_get values, surviving a worker SIGKILL (make test-hostd-curves). Every piece is a
+  # package of the channel (a pull request into devel reads the devel channel), never a sibling checkout. The test's private
+  # user, net and pid namespace with its own /proc needs the options plugin-hostd's jack jobs carry; a runner that still
+  # refuses it is a red by name, never a skip.
+  hostd-curves:
+    name: the real plugins in the installed plugin-hostd (make test-hostd-curves)
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || vars.OMX_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 30
+    container:
+      image: fedora:45
+      options: --cap-add SYS_ADMIN --security-opt seccomp=unconfined --security-opt apparmor=unconfined --security-opt systempaths=unconfined --shm-size=256m
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: dnf install -y --setopt=install_weak_deps=False git
+      - uses: actions/checkout@v4
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - name: Add the OpenMixer channel
+        uses: Open-Mixer/.github/.github/actions/add-openmixer@openmixer-v1
+        with:
+          # a pull request into devel, or a dispatch off main, in a wave reads that wave's devel channel above staging (Open-Mixer/.github#329)
+          devel-channel: ${{ ((startsWith(github.event_name, 'pull_request') && github.base_ref == 'devel') || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main')) && vars.OMX_DEVEL_CHANNEL || '' }}
+          # and the wave's base wave below it, above staging: what the wave does not rebuild comes from there (.github#337)
+          devel-base: ${{ ((startsWith(github.event_name, 'pull_request') && github.base_ref == 'devel') || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main')) && vars.OMX_DEVEL_BASE || '' }}
+      - uses: ./.github/actions/install-hostd-curves
+      - name: The curves of the real plugins in the installed daemon
+        run: make test-hostd-curves

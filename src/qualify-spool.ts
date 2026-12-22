@@ -8,7 +8,7 @@
  * - ISOLATED: the check is started under `taskset` on the cpus the console's audio threads do NOT hold, at SCHED_IDLE
  *   (`chrt -i`) and idle io (`ionice -c 3`), never in a worker. The audio cpus are the console's own declaration
  *   (`/console/rt-split` facts: the driver's cpu and every worker's); on a host with no console (a Zynthian) they are
- *   the `audio_cpus` setting of qualify.conf, a cpu list the integrator writes (plugin-qualify#239); when neither is
+ *   the `audio_cpus` setting of qualify.conf, a cpu list the integrator writes (plugin-qualification#239); when neither is
  *   known the check is not run, said, and left for the next pass.
  * - THE VERDICT GOES INTO THE STORE (the owner's ruling of 2026-11-28, plugin-hostd's spec of that day): the check is
  *   `plugin-qualify-sync --plugin <uri>`, the one-plugin qualification, which puts the plugin's record into the
@@ -30,6 +30,8 @@ import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, re
 import { dirname, join } from "node:path";
 
 import { SYNC_CONF, parseSyncConf } from "./qualify-sync.js";
+import { clapAddressParts } from "./hosting-suitability.js";
+import { ensure } from "./contract-check.js";
 
 
 export interface SpoolRequest {
@@ -148,10 +150,17 @@ export interface SpoolDeps {
   readonly noFigures?: (request: SpoolRequest, reason: string, cfg: SpoolConfig) => string | undefined;
 }
 
-/** The store's names of a plugin-hostd uri: a CLAP by `clap` and the id after `#`, an LV2 plugin by `lv2` and its URI. */
+/**
+ * The store's names of a plugin-hostd uri: a CLAP address by `clap` and its id (clapAddressParts), an LV2 plugin by `lv2` and its URI.
+ * PRE: none (any string). POST: `{ format: "clap", uri: <id, else uri> }` for a CLAP address, else `{ format: "lv2" }` with
+ * `uri` stripped of one leading `lv2:`.
+ */
 export function storeKeyOf(uri: string): { readonly format: "clap" | "lv2"; readonly uri: string } {
-  if (uri.startsWith("clap:")) return { format: "clap", uri: uri.slice(uri.lastIndexOf("#") + 1) };
-  return { format: "lv2", uri: uri.startsWith("lv2:") ? uri.slice(4) : uri };
+  const parts = clapAddressParts(uri);
+  const key: { readonly format: "clap" | "lv2"; readonly uri: string } =
+    parts !== undefined ? { format: "clap", uri: parts.id ?? uri } : { format: "lv2", uri: uri.startsWith("lv2:") ? uri.slice(4) : uri };
+  ensure((key.format === "clap") === (parts !== undefined), "storeKeyOf: a CLAP address is stored by clap, anything else by lv2");
+  return key;
 }
 
 /** The writer's argv for the figure-less record of a request: its files in byte order of the path. */

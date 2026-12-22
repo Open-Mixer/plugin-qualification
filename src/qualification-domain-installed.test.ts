@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Pau Aliagas <linuxnow@gmail.com>
 /**
- * The container job's test (.github/container-tests.txt): with plugin-hostd-contract installed from the channel, the
- * library's own default read, `openInstalledQualificationDomain()` at the real installed place, gives the golden words
+ * The container job's test (.github/container-tests.txt): with the domain plugin-qualification-contract ships installed
+ * (ci.yml's container job installs it from this tree, `make install-contract`), the library's own default read, `openInstalledQualificationDomain()` at the real installed place, gives the golden words
  * (fixtures/qualification-golden.json). It names no scratch path: nothing but the installed package holds the domain.
- * Absent plugin-hostd-contract, the read is refused by name.
+ * Absent plugin-qualification-contract, the read is refused by name.
  */
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";

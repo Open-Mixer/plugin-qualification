@@ -21,6 +21,7 @@ import { searchPathOf, splitPathFlags } from "./hostd-search-path.support.js";
 import { QualificationStore, type StoreRun } from "./qualification-store.js";
 import { fakeStore } from "./store-fake.support.js";
 import { DESCRIBE_STAND_IN } from "./describe-stand-in.support.js";
+import { CLAP_PREFIX } from "./hosting-suitability.js";
 
 /** The qualification store of the test: a stand-in that follows the commands' documented interface. */
 let fake = fakeStore();
@@ -72,7 +73,7 @@ s=$(sha256sum "$f" | cut -d" " -f1)
 sed -e "s|\\"id\\": \\"org.example.plate\\"|\\"id\\": \\"$id\\"|" -e "s|/usr/lib64/clap/example-plate.clap|$f|" -e "s|356902794a4eec2122989e072271ef995968131145db918d9a3084ce582f244b|$s|g" -e "s|\\"example-plate.clap\\"|\\"$(basename "$f")\\"|g" ${JSON.stringify(join(root, "probe.json"))} > "$o"`,
   );
   // plugin-hostd --pin-files clap:<path>#<id>: the file and its directory, as the daemon's CLAP collector names them
-  const hostd = script("plugin-hostd", `while [ "$1" != "--pin-files" ]; do shift; done; u="$2"; p="\${u#clap:}"; p="\${p%#*}"; echo "root $(dirname "$p")"; echo "file $(basename "$p")"; echo "file multi.clap.resources"`);
+  const hostd = script("plugin-hostd", `while [ "$1" != "--pin-files" ]; do shift; done; u="$2"; p="\${u#${CLAP_PREFIX}}"; p="\${p%#*}"; echo "root $(dirname "$p")"; echo "file $(basename "$p")"; echo "file multi.clap.resources"`);
   return {
     env: { ...process.env, OMX_CLAP_QUALIFY: scanner, OMX_RT_INTERPOSE: interposer, OMX_PROBE_RUNNER: runner, PLUGIN_HOSTD: hostd } as Record<string, string>,
     clap,

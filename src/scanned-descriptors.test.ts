@@ -32,6 +32,7 @@ import {
   DESCRIPTOR_SCHEMA_INSTALLED,
 } from "./qualify-declarations.js";
 import { clapQualifyToolPath } from "./tool-paths.js";
+import { clapKey, clapKeyId } from "./hosting-suitability.js";
 
 const PKG = join(dirname(fileURLToPath(import.meta.url)), "..");
 const FIXTURES = join(PKG, "native", "build", "fixtures");
@@ -125,7 +126,7 @@ function rowOf(d: Descriptor): Omit<ClapDescriptorRow, "binaryPath"> {
   const latency = bag["clap_plugin_latency.get"];
   const pages = (bag["clap_plugin_remote_controls.get"] ?? []) as readonly Page[];
   return {
-    uri: `urn:clap:${d.plugin.id}`,
+    uri: clapKey(d.plugin.id),
     name: d.plugin.name,
     lv2Class: null,
     audioInputs: channels("in"),
@@ -184,9 +185,9 @@ describe("the CLAP fixture set through clap-qualify and descriptors.py", () => {
     const written = readDir(dir);
     // the fixture set: 28 (synth-decay.clap among them, #26), and worker-allocates and worker-idle (D20, #53)
     expect(rows.length).toBe(30);
-    expect([...written.keys()].sort()).toEqual(rows.map((r) => r.uri.replace(/^urn:clap:/, "")).sort());
+    expect([...written.keys()].sort()).toEqual(rows.map((r) => clapKeyId(r.uri)).sort());
     for (const row of rows) {
-      const id = row.uri.replace(/^urn:clap:/, "");
+      const id = clapKeyId(row.uri)!;
       const { file, doc: d } = written.get(id)!;
       expect(d.origin).toBe("scanned");
       expect(file).toBe(`${safe(id)}@${safe(d.plugin.version ?? "unversioned")}-${sha256(row.binaryPath).slice(0, DESCRIPTOR_HASH_PREFIX)}.json`);

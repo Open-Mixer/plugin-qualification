@@ -35,9 +35,9 @@ jobs:
     with:
       commit-identity: true
 
-  # the dependency floors: the spec, debian/control and the workflows' install lines state floors and no ceiling. This
-  # repository has no packaging/deps.txt, so the shared deps-render action only refuses ceilings (Open-Mixer/.github's
-  # deps-render, at the same openmixer-v1 ref every shared action of this repository uses)
+  # the dependency floors: the spec's and debian/control's floors are those of packaging/deps.txt (the one place a floor
+  # is written), and nothing states a ceiling (Open-Mixer/.github's deps-render, at the same openmixer-v1 ref every shared
+  # action of this repository uses)
   deps-render:
     name: the packaging states floors only
     runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || vars.OMX_RUNNER || 'ubuntu-latest' }}

@@ -28,7 +28,7 @@ import { OPENMIXER_CONSOLE_PROFILE } from "./host-profiles.js";
 import type { PluginTarget } from "./loader.js";
 import type { QualifyVerdict } from "./qualify-cli.js";
 import { CLAP_QUALIFY_TIMEOUT_S, CLAP_SWEEP_BLOCKS, CLAP_SWEEP_FRAMES } from "./qualify-declarations.js";
-import { clapIdOf } from "./hosting-suitability.js";
+import { clapKeyId } from "./hosting-suitability.js";
 
 // --- running the prober --------------------------------------------------------------------------
 
@@ -139,7 +139,7 @@ export function qualifyClapTargets(
   const verdicts: QualifyVerdict[] = [];
   const failures: { uri: string; problem: string }[] = [];
   for (const target of targets) {
-    const id = clapIdOf(target.uri);
+    const id = clapKeyId(target.uri);
     // one run per distinct offer, the console's (none) for a profile the prober cannot stand in for
     const offers = new Map<string, readonly string[]>();
     for (const profile of profiles) {

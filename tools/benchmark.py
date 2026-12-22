@@ -551,18 +551,27 @@ def _domain_titles(path, mtime):
 
 
 def _domain_word(item, title):
-    """The word of `title` in `item` of the qualification domain"""
-    dirs = [d for d in os.environ.get("OMX_CONTRACT_PATH", "").split(":") if d] + [INSTALLED_CONTRACT_DIR]
+    """The word of `title` in `item` of the qualification domain
+
+    PRE: `item` and `title` are non-empty strings; anything else raises TypeError.
+    POST: the word (a non-empty string) the first domain found gives `title` under `item` (checked); a domain that is
+    absent, unreadable or without that title ends the run naming it (SystemExit)."""
+    if not (isinstance(item, str) and item and isinstance(title, str) and title):
+        raise TypeError("_domain_word: an item and a title, each a non-empty string")
+    dirs =[d for d in os.environ.get("OMX_CONTRACT_PATH", "").split(":") if d] + [INSTALLED_CONTRACT_DIR]
     for d in dirs:
         path = os.path.join(d, "qualification", "qualification.json")
         if os.path.isfile(path):
             break
     else:
-        raise SystemExit("benchmark: the qualification domain is in none of %s (plugin-hostd-contract installs it)" % ", ".join(dirs))
+        raise SystemExit("benchmark: the qualification domain is in none of %s (plugin-qualification-contract installs it)" % ", ".join(dirs))
     try:
-        return _domain_titles(path, os.stat(path).st_mtime_ns)[item][title]
+        word = _domain_titles(path, os.stat(path).st_mtime_ns)[item][title]
     except (OSError, ValueError, KeyError) as e:
         raise SystemExit("benchmark: %s: %s %s is not readable: %s" % (path, item, title, e))
+    if not (isinstance(word, str) and word):
+        raise SystemExit("benchmark: %s: %s %s is no word (%r)" % (path, item, title, word))
+    return word
 
 
 def _scaling(title):

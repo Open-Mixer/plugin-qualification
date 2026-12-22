@@ -24,10 +24,12 @@ import {
   classifyPluginHosting,
   clapLatencyReasons,
   contributedHostingRating,
-  clapIdOf,
-  clapUri,
+  clapAddress,
+  clapAddressParts,
+  clapKey,
+  clapKeyId,
   isClapPlugin,
-  isClapUri,
+  pluginIdOf,
   pluginUri,
   realisedHosting,
   rtSafetyMeasured,
@@ -389,7 +391,7 @@ describe("the disqualifiers", () => {
     expect(classify(measured({}, { lv2Features: need })).rating).toBe("suitable");
   });
 
-  // plugin-qualify#118/#129 (omx-clap-core #94): the adapter now provides the path features and
+  // plugin-qualification#118/#129 (omx-clap-core #94): the adapter now provides the path features and
   // the rtmempool URIs, and always keeps the inPlaceBroken promise.
   it("a plugin requiring state:mapPath is suitable; removing it from the list turns it unsuitable again", () => {
     const mapPath = "http://lv2plug.in/ns/ext/state#mapPath";
@@ -622,7 +624,7 @@ describe("a soak is judged at EVERY rate it ran, by the classifier alone (§3)",
   });
 
   it("CV ports are hosted (each a mono audio port, any number against the auxiliary limit), so they mark nothing", () => {
-    // omx-clap-core#268: the host carries CV ports; the one refusal left is its own too-many-ports at hosting time
+    // omx-clap#268: the host carries CV ports; the one refusal left is its own too-many-ports at hosting time
     const plain = classify(measured());
     const cv = classify(measured({}, { lv2Features: { cvPorts: 16 } }));
     expect(cv.rating).toBe(plain.rating);
@@ -833,21 +835,28 @@ describe("the CLAP arm — the §3 verdict over CLAP facts", () => {
   });
 
   it("identity: the key grammar and the declared format", () => {
-    expect(isClapUri("urn:clap:com.example.x")).toBe(true);
-    expect(isClapUri("http://lsp-plug.in/plugins/lv2/comp_stereo")).toBe(false);
+    expect(clapKeyId("urn:clap:com.example.x")).toBe("com.example.x");
+    expect(clapKeyId("http://lsp-plug.in/plugins/lv2/comp_stereo")).toBeUndefined();
     expect(isClapPlugin("urn:clap:com.example.x", undefined), "a never-scanned urn:clap: key is a CLAP").toBe(true);
     expect(isClapPlugin("urn:x", { format: "clap" }), "the declared format wins over the key").toBe(true);
     expect(isClapPlugin("urn:clap:x", { format: "lv2" }), "a declared lv2 format is not re-derived from the key").toBe(false);
     expect(isClapPlugin("urn:openmixer:delay", undefined)).toBe(false);
   });
 
-  it("identity: one codec for the urn:clap: key, both ways", () => {
-    expect(clapUri("com.example.x")).toBe("urn:clap:com.example.x");
-    expect(clapIdOf("urn:clap:com.example.x")).toBe("com.example.x");
-    expect(clapIdOf(clapUri("a.b")), "round trip").toBe("a.b");
-    expect(clapIdOf("http://lsp-plug.in/plugins/lv2/comp_stereo"), "an LV2 uri has no CLAP id").toBeUndefined();
+  it("identity: the protocol's codec, re-exported, both ways for the key and the address", () => {
+    expect(clapKey("com.example.x")).toBe("urn:clap:com.example.x");
+    expect(clapKeyId("urn:clap:com.example.x")).toBe("com.example.x");
+    expect(clapKeyId(clapKey("a.b")), "round trip").toBe("a.b");
+    expect(clapKeyId("http://lsp-plug.in/plugins/lv2/comp_stereo"), "an LV2 uri has no CLAP id").toBeUndefined();
+    expect(clapKeyId("com.example.x"), "a bare id is no key: the second reader that passed it through is gone").toBeUndefined();
+    for (const path of ["/home/a b/My  Synth.clap", "/opt/#1/x.clap", "/x/100%.clap", "/usr/lib/clap/Café Délai ß.clap"]) {
+      expect(clapAddressParts(clapAddress(path, "com.example.x")), path).toEqual({ path, id: "com.example.x" });
+    }
+    expect(clapAddress("/x/100%.clap", "a.b"), "a '%' in the path is escaped, as the daemon decodes it").toBe("clap:/x/100%25.clap#a.b");
     expect(pluginUri({ format: "clap", id: "com.example.x" })).toBe("urn:clap:com.example.x");
     expect(pluginUri({ format: "lv2", id: "http://x/y" }), "an LV2 id is its uri").toBe("http://x/y");
+    expect(pluginIdOf(pluginUri({ format: "clap", id: "com.example.x" })), "pluginIdOf inverts pluginUri").toBe("com.example.x");
+    expect(pluginIdOf(pluginUri({ format: "lv2", id: "http://x/y" }))).toBe("http://x/y");
   });
 
   it("realised: a suitable CLAP is still isolated while the switch is off or no body exists, and the reason says which", () => {

@@ -18,6 +18,7 @@ import { parseSyncArgs, resolveSyncSettings, runSync, summaryLine, type SyncSett
 import { statePinsText } from "./sync-pins.support.js";
 import { searchPathOf, splitPathFlags } from "./hostd-search-path.support.js";
 import { fakeStore, type FakeBaseRecord, type FakeStore } from "./store-fake.support.js";
+import { clapAddress, clapAddressParts } from "./hosting-suitability.js";
 
 const scratch = mkdtempSync(join(tmpdir(), "stored-"));
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
@@ -52,7 +53,7 @@ async function sync(settings: SyncSettings, fake: FakeStore, force = false) {
 
 /** plugin-hostd's --pin-files for the `.clap` of the uri: the file, and the resources directory file a real daemon adds when there is one. */
 const hostdStandIn = (uri: string) => {
-  const path = uri.replace(/^clap:/, "").replace(/#.*$/, "");
+  const path = clapAddressParts(uri)!.path;
   return { status: 0, stdout: `root ${dirname(path)}\nfile ${basename(path)}\n`, stderr: "" };
 };
 
@@ -71,7 +72,7 @@ describe("a stored record", () => {
     const m = machine("applies");
     const fake = fakeStore({ base: [storedFixture(m.clap)] });
     const { summary, lines } = await sync(m.settings, fake);
-    const uri = `clap:${m.clap}#${FIXTURE_CLAP_ID}`;
+    const uri = clapAddress(m.clap, FIXTURE_CLAP_ID);
     expect(lines).toContain(`stored: ${uri}: applied (store)`);
     expect(summary.distributed).toBe(1);
     expect(measured(summary)).toBe(0);
@@ -96,7 +97,7 @@ describe("a stored record", () => {
     const fake = fakeStore({ base: [storedFixture(m.clap)] });
     appendFileSync(m.clap, "one byte more");
     const { summary, lines } = await sync(m.settings, fake);
-    expect(lines).toContain(`stored: clap:${m.clap}#${FIXTURE_CLAP_ID}: binary differs`);
+    expect(lines).toContain(`stored: ${clapAddress(m.clap, FIXTURE_CLAP_ID)}: binary differs`);
     expect(lines.some((l) => l.includes(": applied ("))).toBe(false);
     expect(summary.distributed).toBe(0);
     expect(measured(summary)).toBeGreaterThan(0);
@@ -109,7 +110,7 @@ describe("a stored record", () => {
     writeFakeClap(earlier, "an earlier build\n");
     const fake = fakeStore({ base: [storedFixture(earlier), storedFixture(m.clap)] });
     const { summary, lines } = await sync(m.settings, fake);
-    expect(lines).toContain(`stored: clap:${m.clap}#${FIXTURE_CLAP_ID}: applied (store)`);
+    expect(lines).toContain(`stored: ${clapAddress(m.clap, FIXTURE_CLAP_ID)}: applied (store)`);
     expect([summary.distributed, measured(summary)]).toEqual([1, 0]);
     expect(fake.user()).toHaveLength(1);
   });
@@ -182,7 +183,7 @@ describe("a stored record", () => {
     const m = machine("cell-none", ["--grid", "192000/64"]);
     const fake = fakeStore({ base: [storedFixture(m.clap)] });
     const { summary, lines } = await sync(m.settings, fake);
-    expect(lines.some((l) => l.startsWith(`stored: clap:${m.clap}#${FIXTURE_CLAP_ID}: measured at `) && l.includes("48000/128"))).toBe(true);
+    expect(lines.some((l) => l.startsWith(`stored: ${clapAddress(m.clap, FIXTURE_CLAP_ID)}: measured at `) && l.includes("48000/128"))).toBe(true);
     expect(summary.distributed).toBe(0);
     expect(measured(summary)).toBeGreaterThan(0);
   });
@@ -217,7 +218,7 @@ describe("two sets of one plugin at the machine's cell (#152)", () => {
     const sets = twoSets(m.clap, "fedora44-48000-128", "fedora44-rt-48000-128");
     const fake = fakeStore({ base: sets.base });
     const { summary, lines } = await sync(m.settings, fake);
-    expect(lines, lines.join("\n")).toContain(`stored: clap:${m.clap}#${FIXTURE_CLAP_ID}: applied (fedora44-rt-48000-128)`);
+    expect(lines, lines.join("\n")).toContain(`stored: ${clapAddress(m.clap, FIXTURE_CLAP_ID)}: applied (fedora44-rt-48000-128)`);
     expect(summary.distributed).toBe(1);
     expect(fake.user().map((u) => u.record.measuredAt)).toEqual([sets.winnerAt]);
   });
@@ -227,7 +228,7 @@ describe("two sets of one plugin at the machine's cell (#152)", () => {
     const sets = twoSets(m.clap, "zynthian-vangelis", "zynthian-vangelis-48000-128");
     const fake = fakeStore({ base: sets.base });
     const { summary, lines } = await sync(m.settings, fake);
-    expect(lines, lines.join("\n")).toContain(`stored: clap:${m.clap}#${FIXTURE_CLAP_ID}: applied (zynthian-vangelis-48000-128)`);
+    expect(lines, lines.join("\n")).toContain(`stored: ${clapAddress(m.clap, FIXTURE_CLAP_ID)}: applied (zynthian-vangelis-48000-128)`);
     expect(summary.distributed).toBe(1);
     expect(fake.user().map((u) => u.record.measuredAt)).toEqual([sets.winnerAt]);
   });

@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 
 import { initHistoryDomain } from "./history-domain.js";
 import { HISTORY_HEADER, historyKeyWords, findHistory, historyClasses, readHistory } from "./history-file.js";
+import { clapAddress } from "./hosting-suitability.js";
 
 const D1 = "a".repeat(64);
 const D2 = "b".repeat(64);
@@ -11,7 +12,7 @@ const CLASS = "aarch64/4/2400";
 
 /** A line as the daemon writes it (every key, in its order), by hand. */
 const FULL =
-  `history clap:/usr/lib/clap/fx.clap#org.example.fx ${D1} ${CLASS} first=1790000000 last=1790086400 windows_solo=400 windows_grouped=35 ` +
+  `history ${clapAddress("/usr/lib/clap/fx.clap", "org.example.fx")} ${D1} ${CLASS} first=1790000000 last=1790086400 windows_solo=400 windows_grouped=35 ` +
   "cpu_p95_solo=1.25 cpu_max_solo=2.50 pss_mb_solo=48.5 xrun_windows_solo=2 xrun_windows_grouped=9 crashes_solo=1 crashes_grouped=0 " +
   "restarts_grouped=3 quarantines=1 last_crash=1789900000 last_crash_grouped=0";
 

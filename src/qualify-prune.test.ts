@@ -26,6 +26,7 @@ import { statePinsText } from "./sync-pins.support.js";
 import { searchPathOf, splitPathFlags } from "./hostd-search-path.support.js";
 import { QualificationStore, keyId, type ShadowKey } from "./qualification-store.js";
 import { fakeStore, type FakeStore } from "./store-fake.support.js";
+import { clapKey } from "./hosting-suitability.js";
 
 const PKG = join(dirname(fileURLToPath(import.meta.url)), "..");
 const scratch = mkdtempSync(join(tmpdir(), "qualify-prune-"));
@@ -139,7 +140,7 @@ describe("pruneStale", () => {
     const key = keyOf(CLAP_ID, "d", "default", "clap");
     records.put(key, recordOf(CLAP_ID, "d", "clap"));
     writeFileSync(join(m.d, `${descriptorStemName}.json`), "{}");
-    const removed = pruneStale({ descriptorDir: m.d }, records, { schema: SYNC_STATE_SCHEMA, entries: { c: entry(key, `urn:clap:${CLAP_ID}`, "clap") } }, { schema: SYNC_STATE_SCHEMA, entries: {} }).map((f) => f.replace(m.root, ""));
+    const removed = pruneStale({ descriptorDir: m.d }, records, { schema: SYNC_STATE_SCHEMA, entries: { c: entry(key, clapKey(CLAP_ID), "clap") } }, { schema: SYNC_STATE_SCHEMA, entries: {} }).map((f) => f.replace(m.root, ""));
     expect(removed.sort()).toEqual([`/descriptors/${descriptorStemName}.json`, `${CLAP_ID} (default, ${hash})`].sort());
     expect(fake.user()).toEqual([]);
   });

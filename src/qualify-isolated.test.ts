@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Pau Aliagas <linuxnow@gmail.com>
 /**
- * THE ISOLATED STEP (plugin-qualify#249). `verdict=isolated` means the plugin was seen running alone, each record shows the
+ * THE ISOLATED STEP (plugin-qualification#249). `verdict=isolated` means the plugin was seen running alone, each record shows the
  * steps that judged it, a record missing a step its outcome calls for is refused, and a completion adds only that step.
  */
 import { spawnSync } from "node:child_process";
@@ -34,6 +34,7 @@ import {
 import { hostdSearchEnv, isolatedPass, type SyncContext, type SyncState } from "./qualify-sync.js";
 import { QualificationStore, type ShadowKey } from "./qualification-store.js";
 import { fakeStore } from "./store-fake.support.js";
+import { clapAddress, clapAddressParts } from "./hosting-suitability.js";
 
 /** A store that holds records which are not whole (the writer's refusals are off), each under a key of its own: its offer is its name. */
 function holding() {
@@ -146,7 +147,7 @@ describe("the steps a record's outcome calls for", () => {
  * sync's clap_path is (hostdSearchEnv); plugin-hostd from 0.20.1 refuses a first use outside its search path (-508). */
 const onItsClapPath = (uri: string): NodeJS.ProcessEnv => ({
   ...process.env,
-  ...hostdSearchEnv({ lv2Dirs: [], clapDirs: [dirname(uri.slice("clap:".length).split("#")[0]!)] }),
+  ...hostdSearchEnv({ lv2Dirs: [], clapDirs: [dirname(clapAddressParts(uri)!.path)] }),
 });
 
 describe("the step itself, on a private server", () => {
@@ -162,7 +163,7 @@ describe("the step itself, on a private server", () => {
       if (process.env["CI"] !== undefined) throw new Error("jackd, plugin-hostd or native/build is missing: CI installs them");
       ctx.skip("needs jackd, plugin-hostd and native/build");
     }
-    const facts = spawnedIsolatedRunner()(`clap:${FIXTURE}#${ID}`, CELL, onItsClapPath(`clap:${FIXTURE}#${ID}`));
+    const facts = spawnedIsolatedRunner()(clapAddress(FIXTURE, ID), CELL, onItsClapPath(clapAddress(FIXTURE, ID)));
     const step = judgeIsolatedRun(facts);
     expect(step.result, JSON.stringify(facts)).toBe(ISOLATED_RESULT.isolated);
     expect(facts.xruns).toBeGreaterThanOrEqual(0);
@@ -174,7 +175,7 @@ describe("the step itself, on a private server", () => {
       if (process.env["CI"] !== undefined) throw new Error("jackd, plugin-hostd or native/build is missing: CI installs them");
       ctx.skip("needs jackd, plugin-hostd and native/build");
     }
-    const facts = spawnedIsolatedRunner()(`clap:${SYNTH}#${SYNTH_ID}`, CELL, onItsClapPath(`clap:${SYNTH}#${SYNTH_ID}`));
+    const facts = spawnedIsolatedRunner()(clapAddress(SYNTH, SYNTH_ID), CELL, onItsClapPath(clapAddress(SYNTH, SYNTH_ID)));
     const step = judgeIsolatedRun(facts);
     expect(step.result, JSON.stringify(facts)).toBe(ISOLATED_RESULT.isolated);
     expect(facts.midiInputsLinked, JSON.stringify(facts)).toBeGreaterThan(0);
@@ -185,7 +186,7 @@ describe("the step itself, on a private server", () => {
       if (process.env["CI"] !== undefined) throw new Error("jackd, plugin-hostd or native/build is missing: CI installs them");
       ctx.skip("needs jackd, plugin-hostd and native/build");
     }
-    const facts = spawnedIsolatedRunner()(`clap:${join(dirname(FIXTURE), "synth-drum.clap")}#${SYNTH_ID}-drum`, CELL, onItsClapPath(`clap:${join(dirname(FIXTURE), "synth-drum.clap")}#${SYNTH_ID}-drum`));
+    const facts = spawnedIsolatedRunner()(clapAddress(join(dirname(FIXTURE), "synth-drum.clap"), `${SYNTH_ID}-drum`), CELL, onItsClapPath(clapAddress(join(dirname(FIXTURE), "synth-drum.clap"), `${SYNTH_ID}-drum`)));
     expect(judgeIsolatedRun(facts).result, JSON.stringify(facts)).toBe(ISOLATED_RESULT.isolated);
   });
 
@@ -196,7 +197,7 @@ describe("the step itself, on a private server", () => {
     }
     const runner = spawnedIsolatedRunner();
     for (const run of ["first", "second", "third"]) {
-      const facts = runner(`clap:${FIXTURE}#${ID}`, CELL, onItsClapPath(`clap:${FIXTURE}#${ID}`));
+      const facts = runner(clapAddress(FIXTURE, ID), CELL, onItsClapPath(clapAddress(FIXTURE, ID)));
       expect(judgeIsolatedRun(facts).result, `${run}: ${JSON.stringify(facts)}`).toBe(ISOLATED_RESULT.isolated);
     }
   });
@@ -318,7 +319,7 @@ describe("a memory gap and nothing else (the Pi, 2026-11-02: 38 plugins qualifie
     expect(isolatedPass(ctx, r.state).repinned).toBe(0);
   });
 
-  it("a plugin the state holds no pin for, whose step is still owed, is pinned once the step has run (plugin-qualify#316)", () => {
+  it("a plugin the state holds no pin for, whose step is still owed, is pinned once the step has run (plugin-qualification#316)", () => {
     const dir = mkdtempSync(join(scratch, "owed-"));
     writeFileSync(join(dir, "a.so"), "so");
     const bytes = { files: [{ path: "a.so", sha256: "a".repeat(64) }], layout: { scheme: "omx-layout/1", sha256: "c".repeat(64) } };

@@ -98,50 +98,49 @@ export type HostingDimension =
 // native test (`lv2-inprocess-features.sh`) and the contract-limits render read them.
 export { OMX_CLAP_HOST_EXTENSIONS, OMX_INPROCESS_FEATURES, OPENMIXER_CONSOLE_PROFILE, type HostProfile } from "./host-profiles.js";
 import { OMX_CLAP_HOST_EXTENSIONS, OMX_INPROCESS_FEATURES, OPENMIXER_CONSOLE_PROFILE, type HostProfile } from "./host-profiles.js";
+import { ensure } from "./contract-check.js";
 
-/** The catalog key of a CLAP plugin is `urn:clap:<clap_plugin_descriptor.id>` (CLAP spec §6). */
-export const CLAP_URI_PREFIX = "urn:clap:";
-
-/** Whether `uri` is a CLAP catalog key — the key grammar, for a plugin the catalog may not hold. */
-export function isClapUri(uri: string): boolean {
-  return uri.startsWith(CLAP_URI_PREFIX);
-}
-
-/**
- * The catalog key of the CLAP whose descriptor id is `id`. The ONE writer of the grammar.
- * PRE: none (`id` is a `clap_plugin_descriptor.id`, without the `urn:clap:` prefix; any string is prefixed as it is).
- * POST: `clapIdOf(clapUri(id)) === id`.
- */
-export function clapUri(id: string): string {
-  return `${CLAP_URI_PREFIX}${id}`;
-}
+// A CLAP plugin's two names, its key urn:clap:<id> and its address clap:<path>#<id>, are plugin-hostd-protocol's grammar
+// (its domain identity): formatted and read by the protocol's codec and re-exported here, where the qualifier's
+// readers and the console find them. No prefix of either is written in this package (tests/identity-ratchet).
+export { CLAP_KEY_PREFIX, CLAP_PREFIX, clapAddress, clapAddressOf, clapAddressParts, clapKey, clapKeyId, type ClapAddressParts } from "@openmixer/plugin-hostd-protocol/identity";
+import { clapKey, clapKeyId } from "@openmixer/plugin-hostd-protocol/identity";
 
 /**
- * The descriptor id a CLAP catalog key names; `undefined` for a key of another format.
- * The ONE reader of the grammar.
- * PRE: none (any string).
- * POST: defined exactly when `isClapUri(uri)`.
- */
-export function clapIdOf(uri: string): string | undefined {
-  return isClapUri(uri) ? uri.slice(CLAP_URI_PREFIX.length) : undefined;
-}
-
-/**
- * The catalog uri of a plugin by its declared format: a CLAP's `urn:clap:<id>`, an LV2's own uri.
- * PRE: none (any format; a format other than `clap` keeps its id).
- * POST: `clapUri(plugin.id)` when `plugin.format === "clap"`, else `plugin.id`.
+ * The catalog uri of a plugin by its declared format: a CLAP's key `urn:clap:<id>`, an LV2's own uri.
+ * PRE: `plugin.id` not empty when `plugin.format` is `clap` (clapKey refuses an empty id); any other format keeps its id.
+ * POST: `clapKey(plugin.id)` when `plugin.format === "clap"`, else `plugin.id`.
  */
 export function pluginUri(plugin: { readonly format: string; readonly id: string }): string {
-  return plugin.format === "clap" ? clapUri(plugin.id) : plugin.id;
+  if (plugin.format === "clap" && plugin.id === "") throw new RangeError("pluginUri: a CLAP plugin's id is empty");
+  const uri = plugin.format === "clap" ? clapKey(plugin.id) : plugin.id;
+  ensure(plugin.format !== "clap" || clapKeyId(uri) === plugin.id, "pluginUri: a CLAP plugin's uri names its id");
+  return uri;
+}
+
+/**
+ * The id a plugin's catalog key names in its own format, the inverse of {@link pluginUri}: a CLAP key's
+ * clap_plugin_descriptor.id, and any other key itself (an LV2 plugin's id is its URI).
+ * PRE: none (any string). POST: `clapKeyId(uri)` when `uri` is a CLAP key, else `uri`; so
+ * `pluginIdOf(pluginUri({ format, id })) === id` for a clap or lv2 plugin with a non-empty id.
+ */
+export function pluginIdOf(uri: string): string {
+  const id = clapKeyId(uri) ?? uri;
+  ensure(id === uri || clapKey(id) === uri, "pluginIdOf: the id is a CLAP key's, or the uri itself");
+  return id;
 }
 
 /**
  * Whether the plugin `uri` names is hosted through the CLAP path: the descriptor's DECLARED
  * format where the catalog holds one, else the key grammar (a `urn:clap:` uri the catalog never
  * scanned is still a CLAP the console has no LV2 host for).
+ * PRE: none (any uri; `descriptor` undefined when the catalog holds none).
+ * POST: true iff the descriptor's format is `clap`, or there is no declared format and `uri` is a CLAP key.
  */
 export function isClapPlugin(uri: string, descriptor: Pick<QualifiedPlugin, "format"> | undefined): boolean {
-  return descriptor?.format === "clap" || (descriptor?.format === undefined && isClapUri(uri));
+  const clap = descriptor?.format === "clap" || (descriptor?.format === undefined && clapKeyId(uri) !== undefined);
+  ensure(!clap || descriptor?.format === "clap" || descriptor === undefined || descriptor.format === undefined, "isClapPlugin: a declared format other than clap is never clap");
+  return clap;
 }
 
 /** The CLAP descriptor feature that makes a plugin an audio effect (`clap/plugin-features.h`). */

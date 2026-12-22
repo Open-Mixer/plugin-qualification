@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Pau Aliagas <linuxnow@gmail.com>
 /**
- * The qualification domain (plugin-hostd's contract.d/qualification/, read from the installed place) follows the rule of data at run time: its items are named
+ * The qualification domain (this package's contract.d/qualification/, read from the installed place) follows the rule of data at run time: its items are named
  * QUALIFICATION_*, it states its JSON Schema dialect, and nothing renders it into TypeScript, Python or any other source.
  */
 import { execFileSync } from "node:child_process";

@@ -12,18 +12,19 @@
  *
  * The digests and the layout are the prober's, raw (`IntegrityMeasurement`); nothing here computes a hash. A plugin
  * whose run took no whole pin has no line: a pins file never holds a partial pin. The grammar is plugin-hostd's
- * (`include/plugin-hostd/protocol.h`, PHD_PIN_*); `parsePinLine` reads a line back with the daemon's rules, so a
+ * (`include/plugin-hostd-protocol/surface.h`, PHD_PIN_*); `parsePinLine` reads a line back with the daemon's rules, so a
  * writer that drifts from them is a red test and not a refused add.
  */
 import { resolve } from "node:path";
 
 import type { RtSafetyDocument } from "./clap-qualify.js";
-import { clapIdOf } from "./hosting-suitability.js";
+import { clapAddress, clapAddressParts, clapKeyId } from "./hosting-suitability.js";
 import type { IntegrityMeasurement, MeasuredPlugin } from "./measurement/format.js";
 import { integrityOfProbeOutput, type Judgment } from "./probe-judge.js";
 import type { QualifyVerdict } from "./qualify-cli.js";
 import { sharesAWorker, type GroupingReason } from "./pin-grouping.js";
 import type { SuitabilityRating } from "./rating.js";
+import { ensure } from "./contract-check.js";
 
 /** The verb the line starts with in a pins file, hostd's `PHD_VERB_PIN_SET`. */
 export const PIN_VERB = "pin_set";
@@ -154,12 +155,16 @@ export function pinLine(entry: PinEntry): string | undefined {
 
 /**
  * hostd's uri of a CLAP plugin the prober loaded: its file as it was handed, made absolute, and its id.
- * PRE: none (any path; `pluginUri` may be a `urn:clap:` uri or a bare id).
- * POST: `clap:<resolved binaryPath>#<id>`, the id being what `clapIdOf(pluginUri)` names, else `pluginUri` itself.
+ * PRE: `pluginUri` a CLAP key or a bare id, not empty and holding no `#` (clapAddress refuses it otherwise).
+ * POST: the address `clapAddress(resolve(binaryPath), id)`, its path percent-encoded so a pin line holds it as one word,
+ * the id being what `clapKeyId(pluginUri)` names, else `pluginUri` itself.
  */
 export function clapPinUri(binaryPath: string, pluginUri: string): string {
-  const id = clapIdOf(pluginUri) ?? pluginUri;
-  return `clap:${resolve(binaryPath)}#${id}`;
+  if (pluginUri === "" || pluginUri.includes("#")) throw new RangeError(`clapPinUri: ${JSON.stringify(pluginUri)} is no CLAP key or bare id`);
+  const id = clapKeyId(pluginUri) ?? pluginUri;
+  const address = clapAddress(resolve(binaryPath), id);
+  ensure(clapAddressParts(address)?.id === id, "clapPinUri: the address names the plugin's id");
+  return address;
 }
 
 /**

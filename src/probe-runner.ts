@@ -48,7 +48,8 @@ import {
   PROBE_RUNNER_ENV,
   QUALIFY_QUANTA,
 } from "./qualify-declarations.js";
-import { clapIdOf } from "./hosting-suitability.js";
+import { clapKeyId } from "./hosting-suitability.js";
+import { ensure } from "./contract-check.js";
 
 export class ProbeRunnerError extends Error {
   constructor(message: string) {
@@ -188,6 +189,12 @@ export interface ProbedTarget {
 
 const loadNow = (): ProbeLoad => ({ loadavg1: Math.round(loadavg()[0]! * 100) / 100, cores: availableParallelism() });
 
+/**
+ * One run of the probe runner on a target, in a scratch directory of its own (removed after): the child measures the target at
+ * the invocation's rates and quantum and writes its document, which is read and held to its schema.
+ * PRE: none (a CLAP target without its `.clap` file, a runner that fails or a document refused throw {@link ProbeRunnerError}).
+ * POST: the read output of the plugin asked for (its id is the target's), with the runner's stderr and whether it instantiated.
+ */
 function runOne(target: PluginTarget, options: ProbeTargetOptions, invocation: RunnerInvocation): ProbedTarget {
   const env = options.env ?? process.env;
   const tool = probeRunnerTool(env);
@@ -206,7 +213,7 @@ function runOne(target: PluginTarget, options: ProbeTargetOptions, invocation: R
     const at = { rates: invocation.rates, quantum: invocation.quantum, ...bound };
     if (target.format === "clap") {
       if (target.binaryPath === undefined) throw new ProbeRunnerError(`${target.uri}: no .clap to load; name the file or a directory holding it`);
-      expectedId = clapIdOf(target.uri) ?? target.uri;
+      expectedId = clapKeyId(target.uri) ?? target.uri;
       const { tool: child, interposer } = clapQualifyTools(env, options.exists ?? existsSync);
       args = clapRunnerArgs(
         { ...at, ...(options.blocks === undefined ? {} : { blocks: options.blocks }), ...(options.offer === undefined ? {} : { offer: options.offer }), ...wall, out, log, child },
@@ -263,7 +270,9 @@ function runOne(target: PluginTarget, options: ProbeTargetOptions, invocation: R
     } catch {
       // the runner wrote no log: the document cites none
     }
-    return { bytes, output: read.output, load, stderr, instantiated: existsSync(mark) };
+    const probed: ProbedTarget = { bytes, output: read.output, load, stderr, instantiated: existsSync(mark) };
+    ensure(probed.output.plugin.id === expectedId, "runOne: the output is the plugin asked for");
+    return probed;
   } finally {
     rmSync(work, { recursive: true, force: true });
   }

@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Pau Aliagas <linuxnow@gmail.com>
 /**
  * `plugin-qualify-sync --plugin <target>`: one plugin, never a scan (omx-panel docs/descriptions-store.md, sections 7, 11
- * and 13 lane 6; plugin-qualify#151). Two `.clap` files lie on the search path; `--plugin A` gives A a record, a pin and a
+ * and 13 lane 6; plugin-qualification#151). Two `.clap` files lie on the search path; `--plugin A` gives A a record, a pin and a
  * descriptor and B none, under the same lock a scan takes. `--under-load` (plugin-hostd's ask, while the engine plays)
  * marks the run with the qualify domain's run condition `measured-under-load`: its figures never reach the store as a
  * quiet machine's, so the planner reads the plugin's cost as unknown, and the next idle scan measures it again whole.
@@ -21,6 +21,7 @@ import { QualificationStore } from "./qualification-store.js";
 import { fakeStore } from "./store-fake.support.js";
 import { statePins } from "./sync-pins.support.js";
 import { DESCRIBE_STAND_IN } from "./describe-stand-in.support.js";
+import { CLAP_PREFIX, clapAddress } from "./hosting-suitability.js";
 
 let fake = fakeStore();
 beforeEach(() => {
@@ -71,7 +72,7 @@ echo "$f" >> ${JSON.stringify(measured)}
 s=$(sha256sum "$f" | cut -d" " -f1)
 sed -e "s|\\"id\\": \\"org.example.plate\\"|\\"id\\": \\"$id\\"|" -e "s|/usr/lib64/clap/example-plate.clap|$f|" -e "s|356902794a4eec2122989e072271ef995968131145db918d9a3084ce582f244b|$s|g" -e "s|\\"example-plate.clap\\"|\\"$(basename "$f")\\"|g" ${JSON.stringify(join(root, "probe.json"))} > "$o"`,
   );
-  const hostd = script("plugin-hostd", `while [ "$1" != "--pin-files" ]; do shift; done; u="$2"; p="\${u#clap:}"; p="\${p%#*}"; echo "root $(dirname "$p")"; echo "file $(basename "$p")"`);
+  const hostd = script("plugin-hostd", `while [ "$1" != "--pin-files" ]; do shift; done; u="$2"; p="\${u#${CLAP_PREFIX}}"; p="\${p%#*}"; echo "root $(dirname "$p")"; echo "file $(basename "$p")"`);
   const env = { ...process.env, OMX_CLAP_QUALIFY: scanner, OMX_RT_INTERPOSE: interposer, OMX_PROBE_RUNNER: runner, PLUGIN_HOSTD: hostd } as Record<string, string>;
   const flags = [
     "--config", "/dev/null", "--clap-path", clap, "--lv2-path", join(root, "lv2"), "--lv2-extra", "",
@@ -99,7 +100,7 @@ sed -e "s|\\"id\\": \\"org.example.plate\\"|\\"id\\": \\"$id\\"|" -e "s|/usr/lib
 describe("plugin-qualify-sync --plugin: one plugin, never a scan", () => {
   it("gives A a record, a pin and a descriptor and B none; B is never measured", async () => {
     const m = stands();
-    const target = `clap:${m.fileOf(A)}#${A}`;
+    const target = clapAddress(m.fileOf(A), A);
     const { settings, args } = m.settings(["--plugin", target]);
     expect(args.plugin).toBe(target);
     const lines: string[] = [];
@@ -110,12 +111,12 @@ describe("plugin-qualify-sync --plugin: one plugin, never a scan", () => {
     expect(fake.user().map((r) => r.uri), said).toEqual([A]);
     expect(m.descriptors().some((f) => f.includes(A)), said).toBe(true);
     expect(m.descriptors().some((f) => f.includes(B)), said).toBe(false);
-    expect(Object.keys(readSyncState(settings.stateFile).entries)).toEqual([`clap:${m.fileOf(A)}`]);
+    expect(Object.keys(readSyncState(settings.stateFile).entries)).toEqual([clapAddress(m.fileOf(A))]);
     expect(summary?.qualified, said).toBe(1);
     // a scan afterwards takes B and finds A recorded as it is
     const scan = await runSync(m.settings().settings, { qualificationStore: store(), env: m.env, log: () => {} });
     expect([scan?.qualified, scan?.skipped]).toEqual([1, 1]);
-    expect(m.pins().sort()).toEqual([target, `clap:${m.fileOf(B)}#${B}`].sort());
+    expect(m.pins().sort()).toEqual([target, clapAddress(m.fileOf(B), B)].sort());
   });
 
   it("a target on no search path measures nothing and says so", async () => {
@@ -141,20 +142,20 @@ describe("plugin-qualify-sync --plugin: one plugin, never a scan", () => {
 
   it("--under-load marks the run measured-under-load: no figure reaches the store, and the next idle scan measures it again whole", async () => {
     const m = stands();
-    const target = `clap:${m.fileOf(A)}#${A}`;
+    const target = clapAddress(m.fileOf(A), A);
     const { settings, args } = m.settings(["--plugin", target, "--under-load"]);
     expect(args.underLoad).toBe(true);
     const lines: string[] = [];
     await runSync(settings, { plugin: args.plugin, underLoad: true, qualificationStore: store(), env: m.env, log: (l) => lines.push(l) });
     const said = lines.join("\n");
-    expect(readSyncState(settings.stateFile).entries[`clap:${m.fileOf(A)}`]?.runCondition, said).toBe(MEASURED_UNDER_LOAD);
+    expect(readSyncState(settings.stateFile).entries[clapAddress(m.fileOf(A))]?.runCondition, said).toBe(MEASURED_UNDER_LOAD);
     // its verdict is used (the pin); its cost is unknown to the planner (no record of it in the store)
     expect(m.pins(), said).toEqual([target]);
     expect(fake.user(), said).toEqual([]);
     // the next scan with the engine idle replaces it whole
     const scan = await runSync(m.settings().settings, { qualificationStore: store(), env: m.env, log: () => {} });
     expect(scan?.qualified).toBe(2);
-    expect(readSyncState(settings.stateFile).entries[`clap:${m.fileOf(A)}`]?.runCondition).toBeUndefined();
+    expect(readSyncState(settings.stateFile).entries[clapAddress(m.fileOf(A))]?.runCondition).toBeUndefined();
     expect(fake.user().map((r) => r.uri).sort()).toEqual([A, B]);
   });
 

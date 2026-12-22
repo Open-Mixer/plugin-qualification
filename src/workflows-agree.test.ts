@@ -50,14 +50,29 @@ describe('ci.yml prepares the runner through the shared actions', () => {
     const action = read('.github/actions/install-plugin-hostd/action.yml');
     expect(action).toMatch(/>> "\$GITHUB_ENV"/);
     // OMX_PROBE_RUNNER_REQUIRED: src/grid-runs.test.ts fails its live arms instead of skipping them
-    for (const variable of ['PLUGIN_HOSTD', 'PLUGIN_HOSTD_FAKE_HOST', 'OMX_PROBE_RUNNER_REQUIRED']) {
+    for (const variable of ['PLUGIN_HOSTD', 'OMX_PROBE_RUNNER_REQUIRED']) {
       expect(action).toContain(`echo "${variable}=`);
     }
     // each plugin-hostd package the spec Requires is installed, as the channel serves it
-    const spec = read('packaging/plugin-qualify.spec');
+    const spec = read('packaging/plugin-qualification.spec');
     const required = [...spec.matchAll(/^Requires:\s*(plugin-hostd(?:-contract|-protocol-contract)?)$/gm)].map((m) => m[1]!);
     expect(required).toEqual(expect.arrayContaining(['plugin-hostd', 'plugin-hostd-contract', 'plugin-hostd-protocol-contract']));
     for (const name of required) expect(action).toMatch(new RegExp(`[ ]${name}(?![\\w-])`));
+  });
+
+  // THE RELEASE CYCLE (owner rulings 2026-12-17 and 2026-12-18: qualification never depends on its DB or on plugin-hostd's
+  // tests; a test lives with what it checks). plugin-hostd builds on this package's contract (plugin-qualification-contract),
+  // so a CI job here that installs plugin-hostd-tests makes this release wait on plugin-hostd's, and plugin-hostd's on this
+  // one: the forge's dep-graph gate refused !38 for it. The daemon's own pin rules are plugin-hostd's tests
+  // (tests/daemon_test.py); the arms here that need its fake worker skip by name.
+  it('no workflow or action installs plugin-hostd-tests, and packaging/ci-only.txt has no row for it', () => {
+    const files = [
+      ...['ci.yml', 'release.yml', 'publish.yml', 'lint.yml'].map((w) => `.github/workflows/${w}`),
+      ...['build-native', 'install-plugin-hostd', 'install-scanners', 'install-hostd-curves'].map((a) => `.github/actions/${a}/action.yml`),
+    ];
+    for (const file of files) expect(read(file), file).not.toMatch(/plugin-hostd-tests|PLUGIN_HOSTD_FAKE_HOST/);
+    const rows = read('packaging/ci-only.txt').split('\n').filter((l) => l.trim() !== '' && !l.startsWith('#')).map((l) => l.split(/\s+/)[0]);
+    expect(rows).not.toContain('plugin-hostd-tests');
   });
 
   it('the scanners action sets what the live scan tests ask for', () => {

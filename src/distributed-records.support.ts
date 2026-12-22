@@ -17,6 +17,7 @@ import { readProbeOutput } from "./probe-output.js";
 import { QUICK_NOT_MEASURED } from "./qualify-sync.js";
 import { buildQualificationRecord, probeCopyFileName, writeQualification } from "./qualification-record.js";
 import type { StoredRecord } from "./qualification-store.js";
+import { recordsPackageName } from "./records-package.js";
 import { storeExport } from "./store-export.support.js";
 
 export const FIXTURE_CLAP_ID = "org.example.plate";
@@ -48,13 +49,21 @@ export function writeFixtureRecord(dir: string, clapPath: string, edit?: (doc: R
   return { recordPath, probePath };
 }
 
-/** The provenance a package of the set carries. */
+/**
+ * The provenance a package of the set carries.
+ * PRE: `hostClass` and `set` are non-empty words with no `/` (a directory level each); anything else is refused by a throw.
+ * POST: the provenance names the set, the class and the package {@link recordsPackageName} gives them, a
+ * `plugin-qualification-db-` name ending in `-<class>-<set>` (checked).
+ */
 export function fixtureProvenance(hostClass: string, set: string): Record<string, unknown> {
+  for (const w of [hostClass, set]) if (w === "" || w.includes("/")) throw new Error(`fixtureProvenance: '${w}' is no directory word`);
+  const name = recordsPackageName(hostClass, set);
+  if (!name.startsWith("plugin-qualification-db-") || !name.endsWith(`-${hostClass}-${set}`)) throw new Error(`fixtureProvenance: POST: ${name} is not the package of ${hostClass}/${set}`);
   return {
     schema: "plugin-qualify.distributed-provenance/1",
     set,
     hostClass,
-    package: { name: `plugin-db-qualification-${hostClass}-${set}`, version: "2026.10.29" },
+    package: { name, version: "2026.10.29" },
     date: "2026-10-29",
     image: "a test image",
     packages: { "plugin-qualify": "0.16.1" },

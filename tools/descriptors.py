@@ -95,11 +95,22 @@ def refused_as(code, text_code, **args):
 
 def duplicate_symbol(symbols):
     """The first (sorted) symbol `symbols` holds twice, else None: two ports with one symbol cannot be addressed
-    by it (EQ10Q's eq1qs..eq10qs name both output meters out_2_vu_ctl, plugin-qualify#27)."""
+    by it (EQ10Q's eq1qs..eq10qs name both output meters out_2_vu_ctl, plugin-qualification#27).
+
+    PRE: `symbols` is an iterable of strings (not a string itself); anything else raises TypeError.
+    POST: None when every symbol is unique, else the smallest symbol `symbols` holds at least twice (checked)."""
+    if isinstance(symbols, str):
+        raise TypeError("duplicate_symbol: a list of symbols, not one string")
+    symbols = list(symbols)
+    if not all(isinstance(s, str) for s in symbols):
+        raise TypeError("duplicate_symbol: every port symbol is a string")
     seen, twice = set(), set()
     for s in symbols:
         (twice if s in seen else seen).add(s)
-    return min(twice) if twice else None
+    first = min(twice) if twice else None
+    assert (first is None) == (len(seen) == len(symbols)), "duplicate_symbol: POST: None exactly when every symbol is unique"
+    assert first is None or symbols.count(first) >= 2, "duplicate_symbol: POST: the symbol named is held twice"
+    return first
 
 
 # ---- the directory and the name -----------------------------------------------------------------

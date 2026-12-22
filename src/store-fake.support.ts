@@ -72,12 +72,17 @@ export function refusalOf(record: QualificationRecord): { code: string; path: st
  * as `file/1`. A reader that has them prints `scheme` always there, and in `--records` only where it is not `file/1`.
  *
  * `baseAbsent`: no base file. The reader answers from the user layer alone, exits 0, keeps standard output for records and
- * writes the one `base-absent` line on standard error, as plugin-db-qualification's reader does from 2026112001.
+ * writes the one `base-absent` line on standard error, as plugin-qualification-db's reader does from 2026112001.
  * `baseRefused`: a base that exists and cannot be used. Every read exits 1 with that code first on standard error
  * (`qualification-db.unreadable`, `qualification-db.not-a-store`, `qualification-db.schema-other`); the writer is not
  * affected, since it never opens the base.
+ *
+ * PRE: `baseRefused`, when given, is a non-empty code, and no two base records claim one key at one cell (the store refuses
+ * two, claim-duplicate); each is refused by a throw.
+ * POST: a store whose `run` answers both tools, holding every base record given and no user record yet (checked).
  */
 export function fakeStore(options: { readonly schemeless?: boolean; readonly baseAbsent?: boolean; readonly baseRefused?: string; readonly base?: readonly FakeBaseRecord[]; readonly validate?: boolean; readonly refusePut?: (record: QualificationRecord) => { code: string; path: string; word: string } | undefined } = {}): FakeStore {
+  if (options.baseRefused === "") throw new Error("fakeStore: baseRefused names the code the reader gives");
   const user: StoredRecord[] = [];
   const calls: string[] = [];
   const base: FakeBaseRecord[] = [...(options.base ?? [])];
@@ -166,5 +171,8 @@ export function fakeStore(options: { readonly schemeless?: boolean; readonly bas
     }
     return { status: 2, stdout: "", stderr: `plugin-qualification-db: unknown verb ${String(verb)}` };
   };
-  return Object.assign(store, { run });
+  const made = Object.assign(store, { run });
+  if (typeof made.run !== "function" || made.base.length !== (options.base ?? []).length || made.user().length !== 0)
+    throw new Error("fakeStore: POST: the store does not answer, or does not start from the base it was given");
+  return made;
 }

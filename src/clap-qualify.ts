@@ -27,7 +27,7 @@ import {
   type PluginRtSafetyMeasurement,
   type PluginStabilityMeasurement,
   type QualifiedPlugin,
-  clapUri,
+  clapKey,
 } from "./hosting-suitability.js";
 import {
   OMX_CLAP_HOST_CONFIGURED_EXTENSIONS,
@@ -41,6 +41,7 @@ import { halfPopulatedRefusal, locateNativeTools } from "./tool-paths.js";
 import { readIntegrity, readMemoryFootprint, readTimingScheduling, type IntegrityMeasurement, type MemoryFootprint, type TimingScheduling, type VoicesHeld } from "./measurement/format.js";
 import { isVoiceBasis } from "./measurement/vocabulary.js";
 import { coreFraction } from "./cost-fields.js";
+import { ensure } from "./contract-check.js";
 
 export class ClapQualifyError extends Error {
   constructor(message: string) {
@@ -394,7 +395,7 @@ export function qualifiedPluginOfClapLine(line: ClapQualifyLine, stability?: Plu
 /**
  * One line of the prober's stdout, or a {@link ClapQualifyError} saying how it differs.
  * PRE: none (any text; text that is not a prober line is refused by throw, never half-read).
- * POST: a line whose `uri` is `clapUri(id)` and whose binary sha256 is 64 lowercase hex digits; every other text throws.
+ * POST: a line whose `uri` is `clapKey(id)` and whose binary sha256 is 64 lowercase hex digits; every other text throws.
  */
 export function parseClapQualifyLine(text: string): ClapQualifyLine {
   let v: unknown;
@@ -407,12 +408,12 @@ export function parseClapQualifyLine(text: string): ClapQualifyLine {
   if (v["format"] !== "clap") return bad(`format is ${JSON.stringify(v["format"])}`);
   const id = str(v, "id", "the line");
   const uri = str(v, "uri", "the line");
-  if (uri !== clapUri(id)) return bad(`uri ${uri} is not ${clapUri(id)}`);
+  if (uri !== clapKey(id)) return bad(`uri ${uri} is not ${clapKey(id)}`);
   const binary = v["binary"];
   if (!isRecord(binary)) return bad("no binary");
   const sha256 = str(binary, "sha256", "binary");
   if (!SHA256.test(sha256)) return bad(`binary sha256 ${sha256} is not 64 lowercase hex digits`);
-  return {
+  const line: ClapQualifyLine = {
     uri,
     id,
     binary: { path: str(binary, "path", "binary"), sha256 },
@@ -422,7 +423,9 @@ export function parseClapQualifyLine(text: string): ClapQualifyLine {
     noteSweep: readNoteSweep(v["noteSweep"]),
     ...(v["cost"] === undefined ? {} : { cost: readCost(v["cost"]) }),
     integrity: readIntegrity(v["integrity"]) ?? bad("no integrity"),
-  };
+  };  ensure(line.uri === clapKey(line.id) && SHA256.test(line.binary.sha256), "parseClapQualifyLine: the line's uri is clapKey(id) and its sha256 64 hex digits");
+  return line;
+
 }
 
 /** Every non-empty line of the prober's stdout. */

@@ -18,6 +18,8 @@ import { localeOf, textOf } from "./text-catalog.js";
 import { VERSION } from "./judgement-line.js";
 import type { QualificationRecord } from "./qualification-record.js";
 import type { SyncState } from "./qualify-sync.js";
+import { clapAddressParts } from "./hosting-suitability.js";
+import { ensure } from "./contract-check.js";
 
 export interface StoreOptions {
   /** The machine class word of this device (`host_class`); none, and nothing is stored. */
@@ -89,10 +91,16 @@ export function perFileAddress(record: Pick<QualificationRecord, "plugin">, sha2
   return `${record.plugin.format}@${sha256}:${record.plugin.id}`;
 }
 
-/** Where plugin-db finds the plugin: the .clap file of a `clap:<path>#<id>` uri, else the LV2 search path. */
+/**
+ * Where plugin-db finds the plugin: the .clap file of a `clap:<path>#<id>` address, its path decoded (clapAddressParts), else the LV2 search path.
+ * PRE: none (any uri; one that is no CLAP address is found on `lv2Path`).
+ * POST: `{ file }` for a CLAP address, else `{ lv2Path }`.
+ */
 function whereOf(uri: string, lv2Path: string): PinWhere {
-  const m = /^clap:(.+?)(#.*)?$/.exec(uri);
-  return m ? { file: m[1]! } : { lv2Path };
+  const parts = clapAddressParts(uri);
+  const where: PinWhere = parts ? { file: parts.path } : { lv2Path };
+  ensure(parts === undefined ? "lv2Path" in where : "file" in where, "whereOf: a CLAP address is found by its file, anything else on the LV2 path");
+  return where;
 }
 
 function grouped(kind: string, byReason: Map<string, { n: number; first: string }>): string[] {

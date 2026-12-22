@@ -30,7 +30,7 @@ import { pinDigests } from "./pin-digest.js";
 import { qualifyClap } from "./direct-prober.support.js";
 import { HOSTING_CODE } from "./hosting-codes.js";
 import { clapPinUri, pinLine, pinVerdictOf, pinWord, pinWords } from "./pins-file.js";
-import { clapFeatureReasons } from "./hosting-suitability.js";
+import { clapFeatureReasons, clapKey } from "./hosting-suitability.js";
 import {
   OMX_CLAP_HOST_CONFIGURED_EXTENSIONS,
   OMX_CLAP_HOST_EXTENSIONS,
@@ -120,7 +120,7 @@ function line(
   patch: { rtSafety?: object; clap?: object; hostExtensions?: string[]; integrity?: object | null; noteSweep?: object } = {},
 ): string {
   return JSON.stringify({
-    uri: `urn:clap:${SAFE_ID}`,
+    uri: clapKey(SAFE_ID),
     format: "clap",
     id: SAFE_ID,
     binary: { path: "/x/rt-safe.clap", sha256: "a".repeat(64) },
@@ -169,7 +169,7 @@ describe("clap-qualify, live — the known RT-safe and RT-unsafe fixture plugins
     const [l] = qualifyClap(SAFE, undefined, { rates: QUALIFY_RATES });
     const doc = rtSafetyDocument(l!);
     expect(doc.schema).toBe(RT_SAFETY_DOCUMENT_SCHEMA);
-    expect(doc.plugin).toEqual({ uri: `urn:clap:${SAFE_ID}`, format: "clap", binary: { path: SAFE, sha256: sha256(SAFE) } });
+    expect(doc.plugin).toEqual({ uri: clapKey(SAFE_ID), format: "clap", binary: { path: SAFE, sha256: sha256(SAFE) } });
     expect(doc.console).toBe(OPENMIXER_CONSOLE_PROFILE.id);
     expect(doc.verdict).toMatchObject({ rating: "suitable", rtSafe: true });
     expect(doc.verdict.reasons.map((r) => r.code)).toEqual([HOSTING_CODE.rtSafetyClean]);
@@ -373,7 +373,7 @@ describe("clap-qualify, live — the known RT-safe and RT-unsafe fixture plugins
     const safeOut = join(scratch, "safe");
     const safe = run(SAFE, safeOut);
     expect(safe.status).toBe(0);
-    expect(safe.stdout).toMatch(new RegExp(`urn:clap:${SAFE_ID.replace(/\./g, "\\.")}\\s+suitable`));
+    expect(safe.stdout).toMatch(new RegExp(`${clapKey(SAFE_ID).replace(/\./g, "\\.")}\\s+suitable`));
     const written = readdirSync(safeOut).sort();
     expect(written).toHaveLength(2);
     const [recordName, copyName] = [written.find((f) => f.endsWith(".qualification.json"))!, written.find((f) => f.endsWith(".probe.json"))!];
@@ -494,8 +494,8 @@ describe("plugin-qualify --all, live — the standard CLAP search path", () => {
         [PROBE_RUNNER_ENV]: standInRunner(),
       },
     });
-    expect(r.stderr).toContain(`target urn:clap:${SAFE_ID} (${onPath})`);
-    expect(r.stdout).toMatch(new RegExp(`urn:clap:${SAFE_ID.replace(/\./g, "\\.")}\\s+suitable`));
+    expect(r.stderr).toContain(`target ${clapKey(SAFE_ID)} (${onPath})`);
+    expect(r.stdout).toMatch(new RegExp(`${clapKey(SAFE_ID).replace(/\./g, "\\.")}\\s+suitable`));
     expect(r.status).toBe(0);
   });
 });
@@ -514,7 +514,7 @@ describe("parseClapQualifyLine — the prober's line, refused when it is not one
     expect(() => parseClapQualifyLine(line().replace("a".repeat(64), "A".repeat(64)))).toThrow(/sha256/);
     expect(() => parseClapQualifyLine(line({ rtSafety: { allocationsInRun: -1 } }))).toThrow(/allocationsInRun/);
     expect(() => parseClapQualifyLine(line({ clap: { headlessOk: "yes" } }))).toThrow(/headlessOk/);
-    expect(() => parseClapQualifyLine(line().replace(`"uri":"urn:clap:${SAFE_ID}"`, '"uri":"urn:clap:other"'))).toThrow(/uri/);
+    expect(() => parseClapQualifyLine(line().replace(`"uri":"${clapKey(SAFE_ID)}"`, `"uri":"${clapKey("other")}"`))).toThrow(/uri/);
     expect(() => parseClapQualifyLine(line({ integrity: null }))).toThrow(/integrity/);
   });
 

@@ -36,6 +36,7 @@ import {
 import { lv2Loader } from "./lv2-loader.js";
 import { resolveTargets } from "./qualify-cli.js";
 import { clapQualifyToolPath } from "./tool-paths.js";
+import { clapKey } from "./hosting-suitability.js";
 
 const PKG = join(dirname(fileURLToPath(import.meta.url)), "..");
 /** A system CLAP directory that does not exist: a host with plugins in /usr/lib/clap (omx-clap-host installs some) must not change what a test finds. */
@@ -92,10 +93,10 @@ describe("parseClapScan — the tool's document, refused when it is not one", ()
 
 describe("clapScanDescriptors — the interchange rows", () => {
   const rows = clapScanDescriptors(parseClapScan(FAKE_JSON));
-  const byId = (id: string) => rows.find((r) => r.uri === `urn:clap:${FAKE_ID}.${id}`)!;
+  const byId = (id: string) => rows.find((r) => r.uri === clapKey(`${FAKE_ID}.${id}`))!;
 
   it("a plugin is `urn:clap:<id>`, format clap, its binary path resolved", () => {
-    expect(rows.map((r) => r.uri)).toEqual(FAKE_NAMES.map((n) => `urn:clap:${FAKE_ID}.${n}`));
+    expect(rows.map((r) => r.uri)).toEqual(FAKE_NAMES.map((n) => clapKey(`${FAKE_ID}.${n}`)));
     expect(rows.every((r) => r.format === "clap" && r.binaryPath.endsWith("/fake.clap") && r.binaryPath.startsWith("/"))).toBe(true);
   });
 
@@ -158,7 +159,7 @@ describe("clapLoader — the seam", () => {
     const { run, calls } = answering(FAKE_JSON);
     const targets = clapLoader({ run, env: {} }).resolve(file);
     expect(calls).toEqual([[CLAP_SCAN_TOOL_DEFAULT, "--json", file]]);
-    expect(targets?.map((t) => t.uri)).toEqual(FAKE_NAMES.map((n) => `urn:clap:${FAKE_ID}.${n}`));
+    expect(targets?.map((t) => t.uri)).toEqual(FAKE_NAMES.map((n) => clapKey(`${FAKE_ID}.${n}`)));
     expect(targets?.[0]).toMatchObject({ format: "clap", binary: "fake.clap" });
     expect(targets?.[0]?.binaryPath?.endsWith("/fake.clap")).toBe(true);
   });
@@ -377,7 +378,7 @@ describe("--all — the standard CLAP search path", () => {
     const { run, calls } = answering(JSON.stringify(doc));
     const targets = discoverClapTargets({ run, env: { [CLAP_PATH_ENV]: onPath, [CLAP_SCAN_TOOL_ENV]: "scan", ...NO_SYSTEM }, home });
     expect(calls[0]).toEqual(["scan", "--json", onPath]);
-    expect(targets.map((t) => t.uri)).toEqual(FAKE_NAMES.map((n) => `urn:clap:${FAKE_ID}.${n}`));
+    expect(targets.map((t) => t.uri)).toEqual(FAKE_NAMES.map((n) => clapKey(`${FAKE_ID}.${n}`)));
     expect(targets.every((t) => t.binaryPath === plugin && t.bundle === onPath)).toBe(true);
   });
 

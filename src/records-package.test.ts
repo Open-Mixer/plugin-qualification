@@ -24,7 +24,7 @@ const recordsFloor = `${String(ownMajor)}.${String(ownMinor)}.0`;
 
 describe("the records package's name and dependency", () => {
   it("is named for plugin-db's qualification layer, the class and the set", () => {
-    expect(recordsPackageName("rpi5", "zynthian-vangelis")).toBe("plugin-db-qualification-rpi5-zynthian-vangelis");
+    expect(recordsPackageName("rpi5", "zynthian-vangelis")).toBe("plugin-qualification-db-rpi5-zynthian-vangelis");
   });
   it("depends on the minor of the plugin-qualify that wrote it as a floor, with no ceiling", () => {
     expect(recordsDependsFloor("0.19.3")).toBe("0.19.0");
@@ -65,7 +65,7 @@ describe("plugin-qualify-records-package", () => {
   writeFileSync(given, JSON.stringify({ image: "a test image", packages: { "plugin-qualify": "0.16.1" }, sources: { ui: "0123abc" } }));
   // the fixture's grid holds three cells and the directory names none: --cell says which this set is
   const r = run([device.state, "--host-class", "test-class", "--set", "test-set", "--cell", "48000/128", "--provenance", given, "--version", "2026.10.29", "--out", out]);
-  const deb = join(out, "plugin-db-qualification-test-class-test-set-48000-128_2026.10.29_all.deb");
+  const deb = join(out, "plugin-qualification-db-test-class-test-set-48000-128_2026.10.29_all.deb");
   const dir = "./usr/share/omx/qualification/test-class/test-set-48000-128";
 
   it("builds the package of the records, named for the class, the set and the version", () => {
@@ -80,7 +80,7 @@ describe("plugin-qualify-records-package", () => {
     const d = readDeb(deb);
     expect(d.members).toEqual(["debian-binary", "control.tar.xz", "data.tar.xz"]);
     expect(d.debianBinary).toBe("2.0\n");
-    expect(d.control["Package"]).toBe("plugin-db-qualification-test-class-test-set-48000-128");
+    expect(d.control["Package"]).toBe("plugin-qualification-db-test-class-test-set-48000-128");
     expect(d.control["Version"]).toBe("2026.10.29");
     expect(d.control["Architecture"]).toBe("all");
     expect(d.control["Depends"]).toBe(`plugin-qualify (>= ${recordsFloor}~)`);
@@ -90,7 +90,7 @@ describe("plugin-qualify-records-package", () => {
     if (dpkgDeb) {
       const listed = spawnSync("dpkg-deb", ["-c", deb], { encoding: "utf8" }).stdout.split("\n").filter((l) => l.startsWith("-")).map((l) => l.split(/\s+/).at(-1));
       expect(listed.sort()).toEqual(d.files);
-      expect(spawnSync("dpkg-deb", ["-f", deb, "Package"], { encoding: "utf8" }).stdout.trim()).toBe("plugin-db-qualification-test-class-test-set-48000-128");
+      expect(spawnSync("dpkg-deb", ["-f", deb, "Package"], { encoding: "utf8" }).stdout.trim()).toBe("plugin-qualification-db-test-class-test-set-48000-128");
     }
   });
 
@@ -107,7 +107,7 @@ describe("plugin-qualify-records-package", () => {
       hostClass: "test-class",
       // the store's records check reads the set's cell from the provenance's grid (#141)
       grid: [{ rate: 48000, quantum: 128 }],
-      package: { name: "plugin-db-qualification-test-class-test-set-48000-128", version: "2026.10.29" },
+      package: { name: "plugin-qualification-db-test-class-test-set-48000-128", version: "2026.10.29" },
       date: p.date,
     });
     expect(p.date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
@@ -128,7 +128,7 @@ describe("plugin-qualify-records-package", () => {
   });
 });
 
-describe("a run of two cells, one package per cell (#317, plugin-db-qualification#16)", () => {
+describe("a run of two cells, one package per cell (#317, plugin-qualification-db#16)", () => {
   /** The fixture's probe output measured at `cell` alone: a run's base measures one rate and one quantum. */
   const onlyAt = (rate: number, quantum: number) => (doc: Record<string, any>): void => {
     doc["grid"] = [{ ...(doc["grid"][0] as Record<string, unknown>), rate, quantum }];
@@ -152,7 +152,7 @@ describe("a run of two cells, one package per cell (#317, plugin-db-qualificatio
     { set: "fedora44-48000-512", rate: 48000, quantum: 512 },
     { set: "fedora44-96000-256", rate: 96000, quantum: 256 },
   ];
-  const debOf = (set: string) => join(out, `plugin-db-qualification-x86-64-${set}_2026110901_all.deb`);
+  const debOf = (set: string) => join(out, `plugin-qualification-db-x86-64-${set}_2026110901_all.deb`);
 
   it("packages both bases of the run root, each as its own set named for its cell, in cell order", () => {
     expect(r.stderr).toContain(`fedora44-96000-256: ${basename(stray.recordPath)}: measured at 48000/512, not at its set's 96000/256; left out`);
@@ -160,7 +160,7 @@ describe("a run of two cells, one package per cell (#317, plugin-db-qualificatio
     expect(r.stdout.trim().split("\n")).toEqual(cells.map((c) => `${debOf(c.set)}: ${c.set} at ${String(c.rate)}/${String(c.quantum)}, 1 records, 3 files`));
     for (const c of cells) {
       const d = readDeb(debOf(c.set));
-      expect(d.control["Package"]).toBe(`plugin-db-qualification-x86-64-${c.set}`);
+      expect(d.control["Package"]).toBe(`plugin-qualification-db-x86-64-${c.set}`);
       expect(d.control["Description"]).toContain(`at ${String(c.rate)} Hz, ${String(c.quantum)} frames`);
       const tree = join(scratch, `run-tree-${c.set}`);
       readDeb(debOf(c.set), tree);

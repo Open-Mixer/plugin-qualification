@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Pau Aliagas <linuxnow@gmail.com>
+# The one place a dependency floor of this package is written (Open-Mixer/.github deps-render): the spec's Requires and
+# BuildRequires and debian/control's Build-Depends and Depends are rendered from these rows (render.sh --write) and held to
+# them in CI (render.sh --check). Floors only (no ceiling). OpenMixer packages are named bare in the packaging: the build
+# gives them their floor (build-rpm floors.sh), so none is listed here.
+# <rpm name>       <deb name>      <floor>
+nodejs             nodejs          18
+clap-devel         clap-headers    1.2.10
+# the qualification domain: plugin-hostd-contract shipped <contractdir>/qualification/ below 0.26.0, and
+# plugin-qualification-contract ships it from then on
+moved:  plugin-hostd-contract  plugin-hostd-contract  0.26.0
+
+# What a row here cannot say yet (deps-render at openmixer-v1, Open-Mixer/plugin-qualification#37), so the spec and
+# debian/control still write these themselves, each below this package's own version and with no typed number:
+# - an upgrade relation: render.sh reads Requires, BuildRequires, Recommends, Depends, Build-Depends, Pre-Depends and
+#   nothing else, so Obsoletes and Provides (rpm) and Breaks and Replaces (deb) are never rendered or checked;
+# - a relation to this package's own version (%{version}-%{release}, ${binary:Version}): a row's floor is a fixed number;
+# - the relations those take: plugin-qualify (Obsoletes, Provides; Breaks, Replaces), plugin-qualify-langpack-<lang>
+#   (Obsoletes), plugin-qualify-l10n-<lang> (Breaks, Replaces), plugin-qualify-contract (Obsoletes; Breaks, Replaces);
+# - a capability row: a row's name is matched as an unescaped regular expression, so pkgconfig(clap) never matches its
+#   own spec line (the spec names clap-devel for that reason).
+# And langpacks.py takes no former name for a pack, so a renamed pack's upgrade path cannot sit in its own stanza
+# (omx-contract check-names reads naming.package-rename for each of the 12): the main package declares it.

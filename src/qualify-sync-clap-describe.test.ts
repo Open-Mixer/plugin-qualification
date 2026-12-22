@@ -25,6 +25,7 @@ import { parseSyncArgs, resolveSyncSettings, runSync } from "./qualify-sync.js";
 import { splitPathFlags } from "./hostd-search-path.support.js";
 import { QualificationStore } from "./qualification-store.js";
 import { fakeStore } from "./store-fake.support.js";
+import { CLAP_PREFIX, clapAddress } from "./hosting-suitability.js";
 
 let fake = fakeStore();
 beforeEach(() => {
@@ -94,7 +95,7 @@ while [ "$1" != "--out" ]; do shift; done; o="$2"; shift 2; while [ "\${1#--}" !
 s=$(sha256sum "$f" | cut -d" " -f1)
 sed -e "s|\\"id\\": \\"org.example.plate\\"|\\"id\\": \\"$id\\"|" -e "s|/usr/lib64/clap/example-plate.clap|$f|" -e "s|356902794a4eec2122989e072271ef995968131145db918d9a3084ce582f244b|$s|g" -e "s|\\"example-plate.clap\\"|\\"$(basename "$f")\\"|g" ${JSON.stringify(join(root, "probe.json"))} > "$o"`,
     );
-    const hostd = script("plugin-hostd", `while [ "$1" != "--pin-files" ]; do shift; done; u="$2"; p="\${u#clap:}"; p="\${p%#*}"; echo "root $(dirname "$p")"; echo "file $(basename "$p")"`);
+    const hostd = script("plugin-hostd", `while [ "$1" != "--pin-files" ]; do shift; done; u="$2"; p="\${u#${CLAP_PREFIX}}"; p="\${p%#*}"; echo "root $(dirname "$p")"; echo "file $(basename "$p")"`);
     const env = { ...process.env, ...schemaEnv, OMX_CLAP_QUALIFY: scanner, OMX_RT_INTERPOSE: interposer, OMX_PROBE_RUNNER: runner, PLUGIN_HOSTD: hostd } as Record<string, string>;
     const sp = splitPathFlags([
       "--config", "/dev/null", "--clap-path", clap, "--lv2-path", join(root, "lv2"), "--lv2-extra", "",
@@ -115,7 +116,7 @@ sed -e "s|\\"id\\": \\"org.example.plate\\"|\\"id\\": \\"$id\\"|" -e "s|/usr/lib
     // the cross-boundary values in one assert: the target describe was asked for, and what the plugin declares of
     // its threshold (symbol and unit), as describe gives them, are in the file the sync wrote
     expect({ asked: existsSync(described) ? readFileSync(described, "utf8").trim() : "", origin: doc.origin, symbol: threshold?.symbol, unit: threshold?.travel?.unit }).toEqual({
-      asked: `clap:${file}#org.openmixer.comp`,
+      asked: clapAddress(file, "org.openmixer.comp"),
       origin: "scanned",
       symbol: "thresholdDb",
       unit: "dB",

@@ -61,7 +61,7 @@ describe('publish.yml needs no package channel', () => {
     expect(check).toBeLessThan(smoke);
     expect(smoke).toBeLessThan(publish);
     // the packed file, as a path: npm reads a bare `pack/<file>.tgz` as the GitHub repository pack/<file>.tgz
-    for (const l of c.split('\n').filter((x) => /^\s*npm publish /.test(x))) expect(l, l).toMatch(/npm publish \.\/pack\/openmixer-plugin-qualify-\*\.tgz /);
+    for (const l of c.split('\n').filter((x) => /^\s*npm publish /.test(x))) expect(l, l).toMatch(/npm publish \.\/pack\/openmixer-plugin-qualification-\*\.tgz /);
   });
 
   it('positive control: each form of a channel use is seen', () => {

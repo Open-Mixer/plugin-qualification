@@ -34,7 +34,7 @@ import {
   rtSafetyReasons,
   contributedHostingRating,
   type HostingReason,
-  clapUri,
+  clapKey,
   pluginUri,
 } from "./hosting-suitability.js";
 import type { HostProfile } from "./host-profiles.js";
@@ -46,6 +46,7 @@ import type { IntegrityMeasurement, VoicesHeld } from "./measurement/format.js";
 import { isOutOfMemory } from "./memory-bound.js";
 import type { MemoryFootprint } from "./measurement/format.js";
 import { probeOutcome } from "./probe-domain.js";
+import { ensure } from "./contract-check.js";
 
 /** Facts of the descriptor, which the probe output repeats none of. */
 export interface JudgeFacts {
@@ -153,7 +154,7 @@ export function integrityOfProbeOutput(output: ProbeOutput): IntegrityMeasuremen
  * The facts the line holds and a probe output does not (the port layout, the features) are not read
  * by the rtSafety fold and are left empty here.
  * PRE: none (the output is a read probe output; `facts` defaults to none).
- * POST: a line with `uri` `clapUri(output.plugin.id)`, the output's binary path and sha256, its offered CLAP extensions, and the
+ * POST: a line with `uri` `clapKey(output.plugin.id)`, the output's binary path and sha256, its offered CLAP extensions, and the
  * first measured latency of each rate.
  */
 export function clapLineFromProbeOutput(output: ProbeOutput, facts: JudgeFacts = {}): ClapQualifyLine {
@@ -167,8 +168,8 @@ export function clapLineFromProbeOutput(output: ProbeOutput, facts: JudgeFacts =
     }
   }
   const withRt = points.filter((p) => p.rtSafety !== undefined);
-  return {
-    uri: clapUri(output.plugin.id),
+  const line: ClapQualifyLine = {
+    uri: clapKey(output.plugin.id),
     id: output.plugin.id,
     binary: { path: output.binary.path, sha256: output.binary.sha256 },
     hostExtensions: output.offer.clapExtensions ?? [],
@@ -189,7 +190,9 @@ export function clapLineFromProbeOutput(output: ProbeOutput, facts: JudgeFacts =
     rtSafety,
     noteSweep,
     integrity: integrityOfProbeOutput(output),
-  };
+  };  ensure(line.uri === clapKey(output.plugin.id) && line.binary.sha256 === output.binary.sha256, "clapLineFromProbeOutput: the line is the output's plugin and binary");
+  return line;
+
 }
 
 /** One reason as the record writes it: the code is a string since a failed run's reason is the run's outcome code. */
@@ -221,7 +224,7 @@ export interface Judgment {
   readonly output: ProbeOutput;
   /** How loaded the machine was when the probe started (probe-runner's ProbeLoad); absent when not taken. */
   readonly load?: { readonly loadavg1: number; readonly cores: number };
-  /** An LV2 plugin's run under plugin-hostd's LV2 adapter, beside the verdicts (plugin-qualify#223). */
+  /** An LV2 plugin's run under plugin-hostd's LV2 adapter, beside the verdicts (plugin-qualification#223). */
   readonly adapter?: HostAdmission;
   readonly hosts: readonly HostJudgment[];
   /** For a CLAP plugin, the document of each host that today's judge writes; the pins are taken from these. */

@@ -36,6 +36,7 @@ import { qualifyTargets, type ProbeRun } from "./probe-runner.js";
 import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { fixtureJson, readFixture, withoutMemoryBudget } from "./probe-output-fixtures.js";
 import { buildQualificationRecord, tiersOf } from "./qualification-record.js";
+import { clapKey } from "./hosting-suitability.js";
 
 interface Row {
   readonly run: ModHostRun | JalvRun;
@@ -272,7 +273,7 @@ net.createServer((c) => c.on("data", (d) => {
   it("a host that aborts on add is the signal", () => expect(classifyModHostRun(admit("abort")).code).toBe("mod-host.signal-SIGABRT"));
   it("no mod-host on the PATH is not installed", () => expect(admit("ok", dirname(process.execPath))).toEqual({ installed: false, steps: [] }));
 
-  // plugin-qualify#224: the sync's mod-host was started with no LV2_PATH and answered -101 for mda Piano, which lives in
+  // plugin-qualification#224: the sync's mod-host was started with no LV2_PATH and answered -101 for mda Piano, which lives in
   // Zynthian's own LV2 directory; the admission hosts now start on the device's directories
   it("a plugin outside lilv's defaults is admitted when the host is started on the device's LV2_PATH", () => {
     const bundles = join(dir, "zynthian-plugins", "lv2");
@@ -306,7 +307,7 @@ describe("qualifyTargets starts the admission hosts on the LV2 directories it is
   });
 });
 
-// plugin-qualify#223: an LV2 record carries its run under plugin-hostd's LV2 adapter; the run decides the
+// plugin-qualification#223: an LV2 record carries its run under plugin-hostd's LV2 adapter; the run decides the
 // omx-clap-host verdict, the LV2 isolated tier, as a mod-host run decides mod-host's
 describe("the run under plugin-hostd's LV2 adapter", () => {
   it("is classified as a mod-host run is, under the adapter's own name", () => {
@@ -343,7 +344,7 @@ describe("the run under plugin-hostd's LV2 adapter", () => {
     };
     const asked: string[] = [];
     const watching: AdmissionRuns = { ...SKIPPED, adapter: (u) => (asked.push(u), { installed: true, steps: [] }) };
-    qualifyTargets([{ format: "clap", uri: `urn:clap:${clap.plugin.id}` }], { rates: [48000], run: clapRun, env: {}, profiles: [OPENMIXER_CONSOLE_PROFILE], admissions: watching });
+    qualifyTargets([{ format: "clap", uri: clapKey(clap.plugin.id) }], { rates: [48000], run: clapRun, env: {}, profiles: [OPENMIXER_CONSOLE_PROFILE], admissions: watching });
     expect(asked).toEqual([]);
   });
 

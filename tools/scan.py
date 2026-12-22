@@ -321,6 +321,13 @@ class Scanner:
         return out
 
     def describe(self, plugin):
+        """The catalog row of one LV2 plugin: its ports counted, its params, its declared comment and presets, a refusal of
+        its ports kept beside it, its latency port, version, bundle and owning package.
+
+        PRE: `plugin` is a lilv plugin of this scanner's world (one with ports to count; anything else raises TypeError).
+        POST: a row with the plugin's uri and name, port counts that are non-negative, `params` and `presets` lists."""
+        if not callable(getattr(plugin, "get_num_ports", None)):
+            raise TypeError(f"describe: a lilv plugin, not {plugin!r}")
         params, audio_in, main_in, audio_out, midi_in = [], 0, 0, 0, False
         latency_symbol = None
         for i in range(plugin.get_num_ports()):
@@ -370,7 +377,7 @@ class Scanner:
         # a DECLARED fact like the comment above, read off the bundle and judged against the params
         # just read. Always present on a scanned plugin — `[]` is "ships none", never "not read".
         out["presets"] = read_presets(self.w, plugin, params)
-        # a plugin the scan refuses to describe stays listed, with its code, args and sentence (plugin-qualify#27)
+        # a plugin the scan refuses to describe stays listed, with its code, args and sentence (plugin-qualification#27)
         refusal = self.port_refusal(plugin)
         if refusal is not None:
             out["refused"] = {"code": refusal.code, "args": refusal.code_args, "text": refusal.problem}
@@ -385,6 +392,8 @@ class Scanner:
         bp = bundle_path(plugin)
         out["bundlePath"] = bp
         out["owningRpm"] = owning_rpm(bp)
+        if min(audio_in, main_in, audio_out) < 0 or main_in > audio_in or not isinstance(out["presets"], list):
+            raise AssertionError(f"describe: {out['uri']}: counts and lists out of shape")
         return out
 
     # ---- the scanned descriptor ----
@@ -392,11 +401,20 @@ class Scanner:
     def designation_meaning(self, port):
         """The meaning an lv2:designation names, else `unknown`: with no designation, and with one the contract has no
         word for (lv2:freeWheeling, port-groups#center). Never absent: the schema requires a meaning, and an absent one
-        refused the whole plugin (Pianoteq 9, plugin-qualify#284)."""
+        refused the whole plugin (Pianoteq 9, plugin-qualification#284).
+
+        PRE: `port` answers `get_value` (a lilv port; anything else raises TypeError).
+        POST: a non-empty meaning word: the designation's word in the contract, else `unknown`."""
+        if not callable(getattr(port, "get_value", None)):
+            raise TypeError(f"designation_meaning: a lilv port, not {port!r}")
+        meaning = "unknown"
         for d in (str(d) for d in each(port.get_value(self.u[LV2 + "designation"]))):
             if d in designated_meanings():
-                return designated_meanings()[d]
-        return "unknown"
+                meaning = designated_meanings()[d]
+                break
+        if not isinstance(meaning, str) or not meaning:
+            raise AssertionError(f"designation_meaning: no word for a designation: {meaning!r}")
+        return meaning
 
     def port_group(self, port):
         """The pg:group a port belongs to, by its name, as a one-step group path."""
@@ -411,7 +429,13 @@ class Scanner:
         return (desc.unit_word(str(un), unit_words()) or "unknown") if un is not None else "unknown"
 
     def descriptor_control(self, port, link, readonly=False):
-        """An input (or, readonly, an output) control port as a descriptor control."""
+        """An input (or, readonly, an output) control port as a descriptor control.
+
+        PRE: `port` is a lilv control port (one with a range; anything else raises TypeError) and `link` the descriptor's
+        link, a non-empty string.
+        POST: a control with its id the port's symbol, a kind, a meaning, and its source the link at that symbol."""
+        if not callable(getattr(port, "get_range", None)) or not isinstance(link, str) or not link:
+            raise TypeError(f"descriptor_control: a lilv control port and a link, not {port!r}, {link!r}")
         d, mn, mx = port.get_range()
         mnf, mxf, df = fnum(mn), fnum(mx), fnum(d)
         sym = str(port.get_symbol())
@@ -454,7 +478,7 @@ class Scanner:
             c["group"] = group
         meaning = self.designation_meaning(port)
         # a toggle named bypass with no designation of its own is the plugin's bypass (EQ10Q's eq1qm..eq10qm): a
-        # panel leaves it to the header, which draws one bypass per panel (plugin-qualify#27)
+        # panel leaves it to the header, which draws one bypass per panel (plugin-qualification#27)
         if c["kind"] == "toggle" and sym.lower() == "bypass" and meaning == "unknown":
             meaning = "bypass"
         c["meaning"] = meaning
@@ -463,6 +487,8 @@ class Scanner:
         if readonly:
             c["readonly"] = True
         c["source"] = {"from": f"{link}#{desc.link_symbol(sym)}"}
+        if c["id"] != sym or "kind" not in c or not c["meaning"]:
+            raise AssertionError(f"descriptor_control: {sym}: a control with no id, kind or meaning")
         return c
 
     def port_refusal(self, plugin):
@@ -676,8 +702,15 @@ def annotate(catalog, scanner):
 def exit_status(written, refused):
     """The run's exit status: 0 while anything was described, refusals beside it named on stderr and in the catalog
     (`refused`); 2 only when something was refused and nothing written. One refused plugin never hides the others: the
-    console's installed-instrument scan read exit 2 as "no instrument at all" (plugin-qualify#284)."""
-    return 2 if refused and not written else 0
+    console's installed-instrument scan read exit 2 as "no instrument at all" (plugin-qualification#284).
+
+    PRE: `written` and `refused` are sized collections (or counts, read by their truth); None raises TypeError.
+    POST: 0 or 2, and 2 exactly when something was refused and nothing written (checked)."""
+    if written is None or refused is None:
+        raise TypeError("exit_status: what was written and what was refused are given")
+    status = 2 if refused and not written else 0
+    assert status in (0, 2) and (status == 2) == (bool(refused) and not written), "exit_status: POST: 2 only for refusals alone"
+    return status
 
 
 def main():

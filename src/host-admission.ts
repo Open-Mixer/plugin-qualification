@@ -29,7 +29,7 @@ export function admittedHostOf(profile: HostProfile): AdmittedHost | undefined {
 
 /**
  * plugin-hostd's LV2 adapter, omx-clap-host: an LV2 plugin is run under it once, as under mod-host, and the record
- * carries the outcome as its own step (plugin-qualify#223). The run decides the omx-clap-host verdict of an LV2
+ * carries the outcome as its own step (plugin-qualification#223). The run decides the omx-clap-host verdict of an LV2
  * plugin, the isolated tier, as a mod-host run decides mod-host's; a CLAP plugin's stays the measurement.
  */
 export const ADAPTER_HOST = "omx-clap-host";
@@ -185,15 +185,18 @@ const PRIVATE_SERVER_PREFIX = "omx-qualify-";
 
 /**
  * What a JACK client started from this environment could reach now, as one line, read from the file system and starting
- * nothing (plugin-qualify#264): the server JACK_DEFAULT_SERVER names, every JACK2 server's socket directory under /dev/shm
+ * nothing (plugin-qualification#264): the server JACK_DEFAULT_SERVER names, every JACK2 server's socket directory under /dev/shm
  * (`jack_<name>_<uid>_<n>`, the private ones of this tool left out), and every PipeWire socket in the runtime directories a
  * PipeWire JACK client looks in (PIPEWIRE_RUNTIME_DIR, XDG_RUNTIME_DIR, /run/pipewire). A plugin left unmeasured for
  * {@link NO_JACK_SERVER} is measured again only when this line changes: a server appeared, or the client's settings moved.
  *
- * Pre: `env` is the environment the admissions run under; `shm` and `runDirs` are stand-ins in tests only.
- * Post: the same line for the same servers whatever order the directories list them in; nothing is spawned or written.
+ * PRE: `env` is the environment the admissions run under (an object) and `shm` a non-empty directory path; `shm` and `runDirs`
+ * are stand-ins in tests only. Anything else is refused by a throw.
+ * POST: one line `default=<server> jack2=<names> pipewire=<sockets>` (checked), the same for the same servers whatever order
+ * the directories list them in; nothing is spawned or written.
  */
 export function jackServersSeen(env: Readonly<Record<string, string | undefined>>, shm = "/dev/shm", runDirs?: readonly string[]): string {
+  if (typeof env !== "object" || env === null || typeof shm !== "string" || shm === "") throw new TypeError("jackServersSeen: an environment and the shared-memory directory are given");
   const list = (dir: string): string[] => {
     try {
       return readdirSync(dir);
@@ -206,7 +209,9 @@ export function jackServersSeen(env: Readonly<Record<string, string | undefined>
     .filter((n): n is string => n !== undefined && !n.startsWith(PRIVATE_SERVER_PREFIX));
   const dirs = runDirs ?? [env["PIPEWIRE_RUNTIME_DIR"], env["XDG_RUNTIME_DIR"], "/run/pipewire"].filter((d): d is string => d !== undefined && d !== "");
   const pipewire = [...new Set(dirs)].flatMap((d) => ["pipewire-0", "pipewire-0-manager"].filter((s) => existsSync(join(d, s))).map((s) => join(d, s)));
-  return [`default=${env["JACK_DEFAULT_SERVER"] ?? ""}`, `jack2=${[...new Set(jack2)].sort().join(",")}`, `pipewire=${pipewire.sort().join(",")}`].join(" ");
+  const line = [`default=${env["JACK_DEFAULT_SERVER"] ?? ""}`, `jack2=${[...new Set(jack2)].sort().join(",")}`, `pipewire=${pipewire.sort().join(",")}`].join(" ");
+  if (!/^default=[^\n]* jack2=[^\n]* pipewire=[^\n]*$/.test(line)) throw new Error(`jackServersSeen: POST: '${line}' is not one line of the three fields`);
+  return line;
 }
 
 /**
@@ -285,7 +290,7 @@ export const MOD_HOST_ADMISSION_MS = 30000;
 
 /**
  * The runs of one plugin under the installed hosts. `env` is the environment each host starts with: its `LV2_PATH`
- * must be the device's LV2 directories, the ones the host sees in use (plugin-qualify#224: a mod-host started with no
+ * must be the device's LV2 directories, the ones the host sees in use (plugin-qualification#224: a mod-host started with no
  * `LV2_PATH` sees only lilv's defaults and answers -101 for a plugin it runs every day).
  */
 export interface AdmissionRuns {
@@ -344,16 +349,25 @@ export function admitPlugin(
   }
 }
 
-/** The run of an LV2 plugin under plugin-hostd's LV2 adapter, `undefined` when the runs have none (plugin-qualify#223). */
+/**
+ * The run of an LV2 plugin under plugin-hostd's LV2 adapter, `undefined` when the runs have none (plugin-qualification#223).
+ * PRE: `uri` is a non-empty plugin URI; an empty one is refused by a throw (no adapter run could name its plugin).
+ * POST: `undefined` exactly when `runs.adapter` is; otherwise an admission of {@link ADAPTER_HOST} (checked), and a run that
+ * itself broke is `admissionFailed`, unmeasured and not admitted, never a verdict on the plugin.
+ */
 export function admitUnderAdapter(
   uri: string,
   runs: AdmissionRuns = SPAWNED_ADMISSIONS,
   env?: Readonly<Record<string, string | undefined>>,
 ): HostAdmission | undefined {
+  if (typeof uri !== "string" || uri === "") throw new TypeError("admitUnderAdapter: a plugin URI is given");
   if (runs.adapter === undefined) return undefined;
+  let admission: HostAdmission;
   try {
-    return classifyProtocolRun(ADAPTER_HOST, runs.adapter(uri, env));
+    admission = classifyProtocolRun(ADAPTER_HOST, runs.adapter(uri, env));
   } catch (e) {
-    return { host: ADAPTER_HOST, measured: false, admitted: false, code: adapterCode(ADAPTER_HOST, "admissionFailed"), params: { problem: e instanceof Error ? e.message : String(e) } };
+    admission = { host: ADAPTER_HOST, measured: false, admitted: false, code: adapterCode(ADAPTER_HOST, "admissionFailed"), params: { problem: e instanceof Error ? e.message : String(e) } };
   }
+  if (admission.host !== ADAPTER_HOST) throw new Error(`admitUnderAdapter: POST: an admission of ${admission.host}, not ${ADAPTER_HOST}`);
+  return admission;
 }

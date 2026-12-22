@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Pau Aliagas <linuxnow@gmail.com>
 /**
  * The sync compares each stored entry in its own scheme and carries a record of whole files' digests over to plugin-db's
- * `elf-load/1` when the installed files are the very ones it was measured on (plugin-qualify#224; the qualification store spec's
+ * `elf-load/1` when the installed files are the very ones it was measured on (plugin-qualification#224; the qualification store spec's
  * sections 3.8 and 3.9; owner rulings 2026-11-28/30: pins are the loaded segments, migrate, keep old, measure nothing).
  *
  * The files are ELF files (a minimal one written here: one PT_LOAD segment, then bytes the loader never maps), digested by the
@@ -23,6 +23,7 @@ import type { QualificationRecord } from "./qualification-record.js";
 import { QualificationStore, shadowKeyOf, type StoredRecord, type StoreRun } from "./qualification-store.js";
 import { digestFiles, parseSyncArgs, pruneStale, recordedAsIs, requalifyQueue, resolveSyncSettings, runSync, summaryLine, type SyncEntry, type SyncItem, type SyncSettings, type SyncState } from "./qualify-sync.js";
 import { fakeStore, type FakeStore } from "./store-fake.support.js";
+import { CLAP_PREFIX, clapAddress, clapAddressParts } from "./hosting-suitability.js";
 
 const PKG = join(dirname(fileURLToPath(import.meta.url)), "..");
 const PIN_DIGEST = join(PKG, "native", "build", "pin_digest");
@@ -89,7 +90,7 @@ function machine(name: string, binary: Buffer): { root: string; clap: string; se
 }
 
 const hostdStandIn = (uri: string) => {
-  const path = uri.replace(/^clap:/, "").replace(/#.*$/, "");
+  const path = clapAddressParts(uri)!.path;
   return { status: 0, stdout: `root ${dirname(path)}\nfile ${basename(path)}\n`, stderr: "" };
 };
 
@@ -120,7 +121,7 @@ describe("a record of whole files' digests, carried over to elf-load/1 (#224)", 
     expect(elfLoad(m.clap)).not.toBe(whole(m.clap));
     const putsBefore = puts(fake);
     const { summary, lines } = await sync(m, fake);
-    const uri = `clap:${m.clap}#${FIXTURE_CLAP_ID}`;
+    const uri = clapAddress(m.clap, FIXTURE_CLAP_ID);
     expect(existsSync(m.marker), "the probe runner was started").toBe(false);
     expect(lines).toContain(`stored: ${uri}: its file/1 digests are the installed files'; recorded as elf-load/1, not measured`);
     expect([summary.distributed, summary.migrated, measured(summary)]).toEqual([1, 1, 0]);
@@ -170,7 +171,7 @@ describe("a record of whole files' digests, carried over to elf-load/1 (#224)", 
     seedFile1(fake, m.clap);
     writeFileSync(m.clap, elf("loaded code C", "debug B"));
     const { summary, lines } = await sync(m, fake);
-    expect(lines).toContain(`stored: clap:${m.clap}#${FIXTURE_CLAP_ID}: binary differs`);
+    expect(lines).toContain(`stored: ${clapAddress(m.clap, FIXTURE_CLAP_ID)}: binary differs`);
     expect(summary.migrated).toBeUndefined();
     expect(summary.distributed).toBe(0);
     expect(measured(summary)).toBeGreaterThan(0);
@@ -189,7 +190,7 @@ describe("a record of whole files' digests, carried over to elf-load/1 (#224)", 
     expect(whole(m.clap)).not.toBe(before);
     expect(elfLoad(m.clap)).toBe(digest);
     const { summary, lines } = await sync(m, fake);
-    expect(lines).toContain(`stored: clap:${m.clap}#${FIXTURE_CLAP_ID}: applied (store)`);
+    expect(lines).toContain(`stored: ${clapAddress(m.clap, FIXTURE_CLAP_ID)}: applied (store)`);
     expect([summary.distributed, summary.migrated, measured(summary)]).toEqual([1, undefined, 0]);
     expect(existsSync(m.marker)).toBe(false);
     expect(fake.user()).toHaveLength(1);
@@ -206,7 +207,7 @@ describe("a record of whole files' digests, carried over to elf-load/1 (#224)", 
     const putsBefore = puts(fake);
     const { summary, lines } = await sync(m, fake);
     expect(existsSync(m.marker), "the probe runner was started").toBe(false);
-    expect(lines).toContain(`stored: clap:${m.clap}#${FIXTURE_CLAP_ID}: its digests are the installed files' elf-load/1 ones, stated file/1; recorded as elf-load/1, not measured`);
+    expect(lines).toContain(`stored: ${clapAddress(m.clap, FIXTURE_CLAP_ID)}: its digests are the installed files' elf-load/1 ones, stated file/1; recorded as elf-load/1, not measured`);
     expect([summary.distributed, summary.migrated, measured(summary)]).toEqual([1, 1, 0]);
     expect(puts(fake) - putsBefore).toBe(1);
     expect(fake.user()).toHaveLength(1);
@@ -279,7 +280,7 @@ describe("an entry recorded as it is, whose record still states file/1 (#224, fo
       expect(old.sha256).toBe(whole(m.clap));
       const putsBefore = puts(fake);
       const { summary, lines } = await sync(m, fake);
-      const uri = `clap:${m.clap}#${FIXTURE_CLAP_ID}`;
+      const uri = clapAddress(m.clap, FIXTURE_CLAP_ID);
       expect(existsSync(m.marker), "the probe runner was started").toBe(false);
       expect(lines).toContain(`stored: ${uri}: its file/1 digests are the installed files'; recorded as elf-load/1, not measured`);
       expect(lines.some((l) => /1 record recorded as elf-load\/1/.test(l))).toBe(true);
@@ -352,7 +353,7 @@ describe("an entry recorded as it is, whose record still states file/1 (#224, fo
       downgradeState(m.settings.stateFile, m.clap);
       const other = c.store(m.clap);
       const q = requalifyQueue(m.settings, { env: m.env, qualificationStore: new QualificationStore("user", { run: other.run }), pinFilesRun: hostdStandIn });
-      expect(q.queued.map((x) => [x.reason, x.key]), q.lines.join("\n")).toEqual([[c.reason, `clap:${m.clap}`]]);
+      expect(q.queued.map((x) => [x.reason, x.key]), q.lines.join("\n")).toEqual([[c.reason, clapAddress(m.clap)]]);
       expect(q.queued[0]!.detail).toMatch(c.detail);
       expect(q.queued[0]!.detail).toMatch(/cannot be carried over to elf-load\/1/);
       expect(existsSync(m.marker), "the queue measures nothing").toBe(false);
@@ -418,7 +419,7 @@ while [ "$1" != "--out" ]; do shift; done; o="$2"; shift 2; while [ "\${1#--}" !
 s=$(${JSON.stringify(PIN_DIGEST)} "$f" | cut -d" " -f1)
 sed -e "s|\\"id\\": \\"org.example.plate\\"|\\"id\\": \\"$id\\"|" -e "s|/usr/lib64/clap/example-plate.clap|$f|" -e "s|356902794a4eec2122989e072271ef995968131145db918d9a3084ce582f244b|$s|g" -e "s|\\"example-plate.clap\\"|\\"$(basename "$f")\\"|g" ${JSON.stringify(join(root, "probe.json"))} > "$o"`,
     );
-    const hostd = script("plugin-hostd", `while [ "$1" != "--pin-files" ]; do shift; done; u="$2"; p="\${u#clap:}"; p="\${p%#*}"; echo "root $(dirname "$p")"; echo "file $(basename "$p")"; echo "file multi.clap.resources"`);
+    const hostd = script("plugin-hostd", `while [ "$1" != "--pin-files" ]; do shift; done; u="$2"; p="\${u#${CLAP_PREFIX}}"; p="\${p%#*}"; echo "root $(dirname "$p")"; echo "file $(basename "$p")"; echo "file multi.clap.resources"`);
     const env = { ...process.env, OMX_CLAP_QUALIFY: scanner, OMX_RT_INTERPOSE: interposer, OMX_PROBE_RUNNER: runner, PLUGIN_HOSTD: hostd } as Record<string, string>;
     const sp = splitPathFlags(["--config", "/dev/null", "--clap-path", clap, "--lv2-path", join(root, "lv2"), "--lv2-extra", "", "--descriptor-dir", join(root, "out", "descriptors"), "--state-file", join(root, "out", "state.json"), "--budget-s", "4", "--settle-s", "0", "--no-distributed"]);
     const args = parseSyncArgs(sp.argv);
@@ -449,7 +450,7 @@ sed -e "s|\\"id\\": \\"org.example.plate\\"|\\"id\\": \\"$id\\"|" -e "s|/usr/lib
 });
 
 describe("a sync state of before the schemes (it states none)", () => {
-  const item = (clap: string): SyncItem => ({ key: `clap:${clap}`, format: "clap", root: dirname(clap), files: [basename(clap)] });
+  const item = (clap: string): SyncItem => ({ key: clapAddress(clap), format: "clap", root: dirname(clap), files: [basename(clap)] });
   const entryOf = (clap: string, sha256: string, scheme?: string): SyncEntry => {
     const d = digestFiles(dirname(clap), [basename(clap)])![0]!;
     // the stat the digest was taken at is not the file's now (it was touched, or copied), so the digest is read again

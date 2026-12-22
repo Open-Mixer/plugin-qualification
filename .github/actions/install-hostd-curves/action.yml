@@ -1,0 +1,31 @@
+name: Install what the curve end-to-end test runs
+description: The installed plugin-hostd, the real CLAP worker, omx-plugins' CLAP bundles and declarations, the protocol's python client and codec, the oracle's headers and a PipeWire with its JACK library, all from the OpenMixer channel, for make test-hostd-curves.
+
+# ci.yml's hostd-curves job, in its fedora:45 container with the OpenMixer channel added (a pull request into devel reads
+# the devel channel above staging). Nothing is built from a sibling's source: the test runs the packages the channel
+# serves. omx-plugins-clap, omx-plugins-contract and the protocol's two python packages are rows of
+# packaging/ci-only.txt (no package build runs this test); the rest the spec declares (the oracle's omx-dsp and
+# plugin-hostd-protocol headers by the very pkgconfig capabilities its BuildRequires name). A package the channel lacks fails this step by name.
+
+runs:
+  using: composite
+  steps:
+    - name: Install from the distribution and the OpenMixer channel
+      shell: bash
+      run: |
+        set -euo pipefail
+        # the oracle's headers by the capabilities the spec's BuildRequires name (pkgconfig(omx-dsp),
+        # pkgconfig(plugin-hostd-protocol)), not the whole builddep: the test builds one file against two headers
+        dnf install -y --setopt=install_weak_deps=False gcc make pkgconf-pkg-config \
+          'pkgconfig(omx-dsp)' 'pkgconfig(plugin-hostd-protocol)'
+        # pipewire with its JACK library, pw-link and pw-metadata: the test's private graph; iproute (ip) and util-linux
+        # (unshare): its private namespace
+        dnf install -y --setopt=install_weak_deps=False plugin-hostd omx-clap-host \
+          omx-plugins-clap omx-plugins-contract python3-plugin-hostd-client python3-plugin-hostd-protocol \
+          pipewire pipewire-utils pipewire-jack-audio-connection-kit iproute util-linux python3
+        rpm -q plugin-hostd omx-clap-host omx-plugins-clap omx-plugins-contract \
+          python3-plugin-hostd-client python3-plugin-hostd-protocol
+        # the three plugins the test hosts, by name: a bundle omx-plugins-clap stopped shipping fails here, not in the test
+        for p in omx-comp omx-eq8 omx-eq32; do
+          test -f "/usr/lib/clap/$p.clap" || { echo "::error::omx-plugins-clap installs no /usr/lib/clap/$p.clap"; exit 1; }
+        done

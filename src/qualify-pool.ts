@@ -39,6 +39,8 @@ import { ISOLATED_RESULT, RUN_STEP, baseSteps, pinFromRecord, runIdOf } from "./
 import { startPrivateJack, type JackStarter } from "./qualify-adapter-pass.js";
 import { locateNativeTool, toolsDir } from "./tool-paths.js";
 import type { QualificationStore, ShadowKey } from "./qualification-store.js";
+import { clapAddressParts } from "./hosting-suitability.js";
+import { ensure } from "./contract-check.js";
 
 /** The name of the step in a record's run. It is not one of `RUN_STEP`: a record is complete without it (a plugin that does not ask for the pool, or a machine that cannot run the step, has none). */
 export const POOL_STEP = "pool";
@@ -200,17 +202,27 @@ const POOL_WINDOW_MS = 3000;
 const POOL_ROUNDS = 2;
 const POOL_STEP_SLACK_MS = 120000;
 
-/** Whether the plugin of a `clap:<path>#<id>` uri offers clap.thread-pool, by the prober's own `--asks-thread-pool`; `undefined` when it could not be asked. */
+/**
+ * Whether the plugin of a `clap:<path>#<id>` address (read by clapAddressParts, its path decoded) offers clap.thread-pool,
+ * by the prober's own `--asks-thread-pool`.
+ * PRE: none (a uri that is no CLAP address with an id is answered `undefined`, never refused).
+ * POST: true or false as the prober's JSON line says; `undefined` when `uri` names no CLAP id, the prober exits non-zero or
+ * prints no JSON.
+ */
 export function asksForPool(prober: string, uri: string, env: Readonly<Record<string, string | undefined>>): boolean | undefined {
-  const m = /^clap:(.*)#([^#]*)$/s.exec(uri);
-  if (m === null) return undefined;
-  const r = spawnSync(prober, ["--asks-thread-pool", m[1]!, m[2]!], { encoding: "utf8", timeout: 60000, killSignal: "SIGKILL", env: withRunHome(env) });
+  const parts = clapAddressParts(uri);
+  if (parts?.id === undefined) return undefined;
+  const r = spawnSync(prober, ["--asks-thread-pool", parts.path, parts.id], { encoding: "utf8", timeout: 60000, killSignal: "SIGKILL", env: withRunHome(env) });
   if (r.status !== 0) return undefined;
+  let said: unknown;
   try {
-    return (JSON.parse(r.stdout) as { threadPool?: unknown }).threadPool === true;
+    said = JSON.parse(r.stdout);
   } catch {
     return undefined;
   }
+  const asks = typeof said === "object" && said !== null && (said as { threadPool?: unknown }).threadPool === true;
+  ensure(!asks || r.status === 0, "asksForPool: only a prober that answered says the plugin asks");
+  return asks;
 }
 
 /** The most helper threads the prober's pool makes (`POOL_HELPERS_MAX` in native/clap-qualify.c). */
@@ -223,14 +235,17 @@ const WATCH_BLOCKS = 512;
  * What the plugin does on helper threads: the prober run with a real pool of one helper per core of this process's set but
  * one (at most seven), under the interposer, which counts what any thread does while a sweep runs. The pool must have
  * been used: a run whose tasks all ran on the calling thread saw nothing of the helpers.
+ * PRE: none (a uri that is no CLAP address with an id, a one-core machine or a failing prober is a `problem`, never a throw).
+ * POST: `{ rt }` with the helpers' allocations, locks and syscalls when the prober ran with the pool and used it, else
+ * `{ problem }` naming why nothing was measured.
  */
 export function watchOnHelpers(prober: string, interposer: string, uri: string, cell: GridCell, env: Readonly<Record<string, string | undefined>>): { readonly rt: PoolRtFacts } | { readonly problem: string } {
-  const m = /^clap:(.*)#([^#]*)$/s.exec(uri);
-  if (m === null) return { problem: `${uri} is no clap uri` };
+  const parts = clapAddressParts(uri);
+  if (parts?.id === undefined) return { problem: `${uri} is no clap uri` };
   const helpers = Math.min(POOL_HELPERS_MAX, availableParallelism() - 1);
   if (helpers < 1) return { problem: "this machine has one core, and a pool of one core is no pool" };
   const preload = [interposer, env["LD_PRELOAD"]].filter((x) => x !== undefined && x !== "").join(" ");
-  const r = spawnSync(prober, ["--rates", String(cell.rate), "--block", String(cell.quantum), "--blocks", String(WATCH_BLOCKS), "--pool", String(helpers), m[1]!, m[2]!], {
+  const r = spawnSync(prober, ["--rates", String(cell.rate), "--block", String(cell.quantum), "--blocks", String(WATCH_BLOCKS), "--pool", String(helpers), parts.path, parts.id], {
     encoding: "utf8",
     timeout: 120000,
     killSignal: "SIGKILL",
@@ -244,7 +259,9 @@ export function watchOnHelpers(prober: string, interposer: string, uri: string, 
     const sweeps = [doc.rtSafety, doc.noteSweep].filter((x) => x?.interposer === true);
     if (doc.rtSafety?.interposer !== true) return { problem: "the interposer did not load in the prober" };
     const sum = (key: "allocationsInRun" | "locksInRun" | "syscallsInRun"): number => sweeps.reduce((n, x) => n + (x?.[key] ?? 0), 0);
-    return { rt: { helpers, tasksOnHelpers: doc.threadPool?.tasksOnHelpers ?? 0, allocations: sum("allocationsInRun"), locks: sum("locksInRun"), syscalls: sum("syscallsInRun") } };
+    const rt: PoolRtFacts = { helpers, tasksOnHelpers: doc.threadPool?.tasksOnHelpers ?? 0, allocations: sum("allocationsInRun"), locks: sum("locksInRun"), syscalls: sum("syscallsInRun") };
+    ensure(rt.helpers >= 1 && sweeps.length >= 1, "watchOnHelpers: facts come from a pool of at least one helper and a sweep the interposer watched");
+    return { rt };
   } catch {
     return { problem: `${CLAP_QUALIFY_TOOL_NAME} --pool printed no JSON` };
   }

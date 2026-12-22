@@ -23,6 +23,7 @@ import { buildQualificationRecord, type QualificationRecord } from "./qualificat
 import type { SyncPlugin, SyncState } from "./qualify-sync.js";
 import { QualificationStore, type ShadowKey } from "./qualification-store.js";
 import { fakeStore } from "./store-fake.support.js";
+import { clapAddress } from "./hosting-suitability.js";
 
 const dir = mkdtempSync(join(tmpdir(), "pq-store-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -144,11 +145,11 @@ describe("the sync's store pass", () => {
   it("two files share a CLAP id: plugin-db refuses the id's address by name, and the plugin is pinned and put by its file, clap@<sha256>:<id> (MVerb on a Zynthian, 2026-12-02)", () => {
     const rec = recordOf();
     const key = written(rec);
-    const byId = `clap:${rec.plugin.id}`;
+    const byId = `${rec.plugin.format}:${rec.plugin.id}`;
     const byFile = `clap@${key.sha256}:${rec.plugin.id}`;
     const refusal = `/usr/lib/clap/MVerb.clap and /zynthian/zynthian-plugins/clap/MVerb.clap share the CLAP id ${rec.plugin.id}: address each as clap@<sha256>:${rec.plugin.id}`;
     const answer = (args: readonly string[]) => (args[1] === "pin" && args[2] === byId ? { status: 1, stderr: `plugin-db: ${refusal}` } : { status: 0 });
-    const state = stateOf(plugin(key, true, `clap:/zynthian/zynthian-plugins/clap/MVerb.clap#${rec.plugin.id}`));
+    const state = stateOf(plugin(key, true, clapAddress("/zynthian/zynthian-plugins/clap/MVerb.clap", rec.plugin.id)));
     const stampFile = join(dir, "shared-id.stamp");
     const db = fakeDb(answer);
     const out = storeJudgedLayers(state, { ...base, run: db.run, stampFile });
@@ -162,6 +163,15 @@ describe("the sync's store pass", () => {
     expect(again.calls).toEqual([]);
     // the address by file takes a digest and nothing else
     expect(() => perFileAddress(rec, "not-a-digest")).toThrow(/is not a sha256 digest/);
+  });
+
+  it("plugin-db is handed the file an address names, its path decoded: a .clap with a space in its name is that file (CSD-04)", () => {
+    const rec = recordOf();
+    const key = written(rec);
+    const file = "/usr/lib/clap/Surge XT 100%.clap";
+    const db = fakeDb(() => ({ status: 0 }));
+    storeJudgedLayers(stateOf(plugin(key, true, clapAddress(file, rec.plugin.id))), { ...base, run: db.run, stampFile: join(dir, "decoded.stamp") });
+    expect(db.calls[0]!.args.slice(3, 5), "the address's path decoded, never the encoded word").toEqual(["--file", file]);
   });
 
   it("no plugin-db installed: one line, and nothing more is tried", () => {
@@ -239,7 +249,7 @@ describe.skipIf(!haveRealPluginDb)("against the plugin-db installed here, in a s
     mkdirSync(clap);
     writeFileSync(join(clap, "x.clap"), "not a real plugin, only bytes to pin");
     const rec = recordOf();
-    const uri = `clap:${join(clap, "x.clap")}#${rec.plugin.id}`;
+    const uri = clapAddress(join(clap, "x.clap"), rec.plugin.id);
     const env = { ...process.env, HOME: home, PLUGIN_DB_STORE: undefined };
     const out = storeJudgedLayers(stateOf(plugin(written(rec), true, uri)), { machineClass: "x86-64", system: false, lv2Path: "", env, records });
     expect(out.lines.at(-1)).toMatch(/^plugin-db: 1 plugins stored in the store, 0 already there, 0 without a pin, 0 without a judged layer, 0 refused$/);

@@ -8,6 +8,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, statfsSync } from "node:fs";
 import { cpus, tmpdir } from "node:os";
 import { join } from "node:path";
+import { clapAddress, clapKeyId } from "../dist/hosting-suitability.js";
 import { fileURLToPath } from "node:url";
 
 import {
@@ -172,8 +173,17 @@ function lv2Instruments(uris) {
   return new Set(JSON.parse(r.stdout));
 }
 
-// a CLAP target's uri is urn:clap:<id>; the hosts take clap:<path>#<id>
-const addSpec = (t) => (t.format === "clap" ? `clap:${t.binaryPath}#${t.uri.replace(/^urn:clap:/, "")}` : t.uri);
+/**
+ * What a host's add takes for a target: a CLAP target's uri is its key, the hosts take its address (both
+ * plugin-hostd-protocol's grammar); any other target is added by its uri.
+ * PRE: none (a CLAP target carries its binaryPath; clapAddress refuses one without).
+ * POST: the CLAP address of the target's file and id, or the target's uri.
+ */
+const addSpec = (t) => {
+  const spec = t.format === "clap" ? clapAddress(t.binaryPath, clapKeyId(t.uri) ?? t.uri) : t.uri;
+  if (typeof spec !== "string" || spec === "") throw new Error(`addSpec: no add spec for ${JSON.stringify(t.uri)}`);
+  return spec;
+};
 
 function readRecords(dir) {
   const out = [];

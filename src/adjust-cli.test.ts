@@ -26,6 +26,7 @@ import { rewriteRecord, storedBinary, writeQualification, type QualificationReco
 import { QualificationStore, shadowKeyOf, type ShadowKey, type StoredRecord } from "./qualification-store.js";
 import { fakeStore } from "./store-fake.support.js";
 import { rendered } from "./text-rendered.support.js";
+import { clapAddress } from "./hosting-suitability.js";
 
 const scratch = mkdtempSync(join(tmpdir(), "adjust-cli-"));
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
@@ -277,7 +278,7 @@ describe("parseAdjustArgs", () => {
 });
 
 describe("a record whose key no installed item holds", () => {
-  const items = [{ key: `clap:${ROOT}/example-plate.clap`, format: "clap" as const, root: ROOT, files: ["example-plate.clap"] }];
+  const items = [{ key: clapAddress(`${ROOT}/example-plate.clap`), format: "clap" as const, root: ROOT, files: ["example-plate.clap"] }];
   const hashOf = (installed: Record<string, string>) => (path: string): string | undefined => installed[path];
 
   it("takes the install root of the item that holds the key: the root of its file with the record's key hash", () => {

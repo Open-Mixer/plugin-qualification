@@ -18,6 +18,7 @@ import { QualificationStore } from "./qualification-store.js";
 import { fakeStore } from "./store-fake.support.js";
 import { statePins } from "./sync-pins.support.js";
 import { DESCRIBE_STAND_IN } from "./describe-stand-in.support.js";
+import { CLAP_PREFIX, clapAddress } from "./hosting-suitability.js";
 
 /** The qualification store of the test: a stand-in that follows the commands' documented interface. */
 let fake = fakeStore();
@@ -66,7 +67,7 @@ s=$(sha256sum "$f" | cut -d" " -f1)
 sed -e "s|\\"id\\": \\"org.example.plate\\"|\\"id\\": \\"$id\\"|" -e "s|/usr/lib64/clap/example-plate.clap|$f|" -e "s|356902794a4eec2122989e072271ef995968131145db918d9a3084ce582f244b|$s|g" -e "s|\\"example-plate.clap\\"|\\"$(basename "$f")\\"|g" ${JSON.stringify(join(root, "probe.json"))} > "$o"`,
   );
   // plugin-hostd --pin-files clap:<path>#<id>: the file and its directory, as the daemon's CLAP collector names them
-  const hostd = script("plugin-hostd", `while [ "$1" != "--pin-files" ]; do shift; done; u="$2"; p="\${u#clap:}"; p="\${p%#*}"; echo "root $(dirname "$p")"; echo "file $(basename "$p")"; echo "file multi.clap.resources"`);
+  const hostd = script("plugin-hostd", `while [ "$1" != "--pin-files" ]; do shift; done; u="$2"; p="\${u#${CLAP_PREFIX}}"; p="\${p%#*}"; echo "root $(dirname "$p")"; echo "file $(basename "$p")"; echo "file multi.clap.resources"`);
   return {
     env: { ...process.env, OMX_CLAP_QUALIFY: scanner, OMX_RT_INTERPOSE: interposer, OMX_PROBE_RUNNER: runner, PLUGIN_HOSTD: hostd } as Record<string, string>,
     clap,
@@ -93,8 +94,8 @@ describe("a .clap that declares two plugin ids", () => {
     const said = lines.join("\n");
     const file = join(m.clap, "multi.clap");
     const pins = statePins(join(m.out, "state.json"));
-    expect(pins.map((p) => p!.uri).sort(), said).toEqual(ids.map((id) => `clap:${file}#${id}`).sort());
-    // the files of each pin are plugin-hostd's (plugin-qualify#228), not the probe's: the one it adds is held
+    expect(pins.map((p) => p!.uri).sort(), said).toEqual(ids.map((id) => clapAddress(file, id)).sort());
+    // the files of each pin are plugin-hostd's (plugin-qualification#228), not the probe's: the one it adds is held
     for (const p of pins) expect(p!.files.map((f) => f.path).sort(), said).toEqual(["multi.clap", "multi.clap.resources"]);
     expect(fake.user().map((r) => r.uri).sort()).toEqual([...ids].sort());
     // no record is a file: the sync wrote the store and nothing else
@@ -114,7 +115,7 @@ describe("a .clap that declares two plugin ids", () => {
     if (!r.ok) throw new Error(r.error);
     const summary = await runSync(r.settings, { qualificationStore: store(), env: m.env, log: () => {} });
     const pins = statePins(join(m.out, "state.json"));
-    expect(pins.map((p) => p!.uri)).toEqual([`clap:${join(m.clap, "multi.clap")}#org.example.one`]);
+    expect(pins.map((p) => p!.uri)).toEqual([clapAddress(join(m.clap, "multi.clap"), "org.example.one")]);
     expect(summary?.qualified).toBe(1);
     expect(fake.user().map((r) => r.uri)).toEqual(["org.example.one"]);
   });

@@ -20,8 +20,8 @@ const DECL = JSON.parse(readFileSync(join(ROOT, '.github/release-matrix.json'), 
 /** The artifact names the builds upload for a derived matrix (build-rpm.yml, build-deb.yml: `<pkg>-<kind>-<release>-<arch>`). */
 function builtArtifacts(m: ReturnType<typeof deriveMatrix>): string[] {
   return [
-    ...m.rpmFedora.flatMap((f) => m.rpmArches.map((a) => `plugin-qualify-rpms-fc${f}-${a}`)),
-    ...m.debSuites.flatMap((s) => m.debArches.map((a) => `plugin-qualify-debs-${s}-${a}`)),
+    ...m.rpmFedora.flatMap((f) => m.rpmArches.map((a) => `plugin-qualification-rpms-fc${f}-${a}`)),
+    ...m.debSuites.flatMap((s) => m.debArches.map((a) => `plugin-qualification-debs-${s}-${a}`)),
   ];
 }
 
@@ -45,8 +45,8 @@ describe('release.yml reads one declaration of its targets (#98)', () => {
       const built = builtArtifacts(m);
       expect(m.installRpmArches.length).toBeGreaterThan(0);
       expect(m.installDebArches.length).toBeGreaterThan(0);
-      for (const f of m.rpmFedora) for (const a of m.installRpmArches) expect(built).toContain(`plugin-qualify-rpms-fc${f}-${a}`);
-      for (const s of m.debSuites) for (const a of m.installDebArches) expect(built).toContain(`plugin-qualify-debs-${s}-${a}`);
+      for (const f of m.rpmFedora) for (const a of m.installRpmArches) expect(built).toContain(`plugin-qualification-rpms-fc${f}-${a}`);
+      for (const s of m.debSuites) for (const a of m.installDebArches) expect(built).toContain(`plugin-qualification-debs-${s}-${a}`);
     }
   });
 
@@ -68,7 +68,7 @@ describe('release.yml reads one declaration of its targets (#98)', () => {
     expect(text).toMatch(/uses: Open-Mixer\/\.github\/\.github\/actions\/check-matrix@openmixer-v1/);
     expect(text).toMatch(/runs-on: \$\{\{ matrix\.cell\.runner \}\}/);
     expect(text).toMatch(/x86-runner: \$\{\{ vars\.OMX_RUNNER \|\| 'ubuntu-latest' \}\}/);
-    expect(text).not.toMatch(/amd64\.deb|plugin-qualify-debs-trixie-amd64/);
+    expect(text).not.toMatch(/amd64\.deb|plugin-qualification-debs-trixie-amd64/);
   });
 
   it('the declaration lists arm64 first, so the quick build and the install cell are arm64 (#130)', () => {
@@ -105,12 +105,18 @@ describe('release.yml reads one declaration of its targets (#98)', () => {
     const RPM = '[{"fedora":"45","arch":"x86_64"}]';
     const DEB = '[{"suite":"trixie","arch":"arm64"}]';
     const BOTH = '[{"fedora":"45","arch":"x86_64"},{"suite":"trixie","arch":"arm64"}]';
-    const run = (rpmSkipped: boolean, debSkipped: boolean) => {
+    // depsRelease: a devel tag's dependency set (devel/<tag>-deps), which skips the job (#310)
+    const run = (rpmSkipped: boolean, debSkipped: boolean, depsRelease = '') => {
       const ctx = {
         cancelled: () => false,
         inputs: {},
         needs: {
-          matrix: { outputs: { cells: BOTH, count: '2', 'rpm-cells': RPM, 'rpm-count': '1', 'deb-cells': DEB, 'deb-count': '1' } },
+          matrix: {
+            outputs: {
+              cells: BOTH, count: '2', 'rpm-cells': RPM, 'rpm-count': '1', 'deb-cells': DEB, 'deb-count': '1',
+              'deps-release': depsRelease,
+            },
+          },
           rpm: { outputs: { skipped: rpmSkipped ? 'true' : '' } },
           deb: { outputs: { skipped: debSkipped ? 'true' : '' } },
         },
@@ -123,13 +129,14 @@ describe('release.yml reads one declaration of its targets (#98)', () => {
     expect(run(true, false)).toEqual({ runs: true, cells: DEB });
     expect(run(false, true)).toEqual({ runs: true, cells: RPM });
     expect(run(true, true).runs).toBe(false);
+    expect(run(false, false, 'devel/v0.26.1-deps').runs).toBe(false);
   });
 
   it('the rpm target is Fedora 45 alone, and its built artifact is fc45 (no fc44)', () => {
     const m = deriveMatrix(DECL, { arm: true });
     expect(m.rpmFedora).toEqual(['45']);
     const built = builtArtifacts(m);
-    expect(built).toContain('plugin-qualify-rpms-fc45-x86_64');
+    expect(built).toContain('plugin-qualification-rpms-fc45-x86_64');
     expect(built.some((a: string) => a.includes('fc44'))).toBe(false);
   });
 });

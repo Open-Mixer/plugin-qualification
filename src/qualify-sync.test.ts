@@ -42,6 +42,7 @@ import { searchPathClause, searchPathOf, splitPathFlags } from "./hostd-search-p
 import { QualificationStore } from "./qualification-store.js";
 import { fakeStore } from "./store-fake.support.js";
 import { statePins, statePinsText } from "./sync-pins.support.js";
+import { clapAddress } from "./hosting-suitability.js";
 const PKG = join(dirname(fileURLToPath(import.meta.url)), "..");
 const FIXTURES = join(PKG, "native", "build", "fixtures");
 const FAULTY = join(PKG, "native", "build", "fixtures-faulty");
@@ -189,7 +190,7 @@ describe("the units the packages ship", () => {
     expect(unit("plugin-qualify-sync.timer")).toMatch(/OnBootSec=\S+[\s\S]*Unit=plugin-qualify-sync\.service[\s\S]*WantedBy=timers\.target/);
     expect(unit("plugin-qualify-sync.path")).toMatch(/Unit=plugin-qualify-sync\.service[\s\S]*WantedBy=paths\.target/);
     // OnUnitInactiveSec is a rescan on top of the first-boot run: an upgrade of an unpackaged bundle in place is
-    // not a change of the watched folder the path unit sees, so only this periodic run notices it (plugin-qualify#178).
+    // not a change of the watched folder the path unit sees, so only this periodic run notices it (plugin-qualification#178).
     expect(unit("plugin-qualify-sync.timer")).toMatch(/^OnBootSec=2min$/m);
     expect(unit("plugin-qualify-sync.timer")).toMatch(/^OnUnitInactiveSec=15min$/m);
     expect(unit("80-plugin-qualify.preset").split("\n").filter((l) => l.startsWith("enable "))).toEqual([
@@ -389,13 +390,13 @@ describe("a sweep over a good CLAP, one that crashes at load, one that hangs and
     expect(r.ms).toBeLessThan(45_000);
     const state = JSON.parse(readFileSync(join(m.out, "state.json"), "utf8")) as SyncState;
     const outcome = (key: string) => state.entries[key]?.plugins.map((p) => [p.outcome, p.code]);
-    expect(outcome(`clap:${join(m.clap, "crashes-at-load.clap")}`)).toEqual([["crashed", "qualify.sync.scan-crashed"]]);
-    expect(outcome(`clap:${join(m.clap, "hangs.clap")}`)).toEqual([["hung", "probe.timeout"]]);
-    expect(outcome(`clap:${join(m.clap, "rt-safe.clap")}`)).toEqual([["qualified", undefined]]);
+    expect(outcome(clapAddress(join(m.clap, "crashes-at-load.clap")))).toEqual([["crashed", "qualify.sync.scan-crashed"]]);
+    expect(outcome(clapAddress(join(m.clap, "hangs.clap")))).toEqual([["hung", "probe.timeout"]]);
+    expect(outcome(clapAddress(join(m.clap, "rt-safe.clap")))).toEqual([["qualified", undefined]]);
     expect(outcome(`lv2:${LV2_URI}`)).toEqual([["qualified", undefined]]);
     const pins = pinsOf(m.out);
     expect(pins.map((p) => [p!.uri, p!.verdict])).toEqual([
-      [`clap:${join(m.clap, "rt-safe.clap")}#${GOOD_ID}`, "in-process"],
+      [clapAddress(join(m.clap, "rt-safe.clap"), GOOD_ID), "in-process"],
       [LV2_URI, "in-process"],
     ]);
     expect(pins[0]!.files).toEqual([{ path: "rt-safe.clap", sha256: fileSha256(join(m.clap, "rt-safe.clap")) }]);
@@ -445,7 +446,7 @@ describe("a sweep over a good CLAP, one that crashes at load, one that hangs and
   needs(tools, "a plugin removed loses its pin", () => {
     rmSync(join(m.lv2, "rt-safe.lv2"), { recursive: true });
     expect(sync(m.flags()).summary).toMatchObject({ qualified: 0, skipped: 3 });
-    expect(pinsOf(m.out).map((p) => p!.uri)).toEqual([`clap:${join(m.clap, "rt-safe.clap")}#${GOOD_ID}`]);
+    expect(pinsOf(m.out).map((p) => p!.uri)).toEqual([clapAddress(join(m.clap, "rt-safe.clap"), GOOD_ID)]);
   });
 });
 
@@ -463,7 +464,7 @@ describe("discovery", () => {
     const { items, problems } = discoverSyncItems({ clapDirs: [join(root, "clap"), join(root, "absent")], lv2Dirs: [join(root, "one"), join(root, "two")] });
     expect(problems).toEqual([]);
     expect(items).toEqual([
-      { key: `clap:${join(root, "clap", "vendor", "a.clap")}`, format: "clap", root: join(root, "clap", "vendor"), files: ["a.clap"] },
+      { key: clapAddress(join(root, "clap", "vendor", "a.clap")), format: "clap", root: join(root, "clap", "vendor"), files: ["a.clap"] },
       { key: "lv2:urn:p", format: "lv2", root: join(root, "one", "p.lv2"), files: ["manifest.ttl", "p.so", "p.ttl"], uri: "urn:p", binary: join(root, "one", "p.lv2", "p.so") },
     ]);
   });
@@ -504,8 +505,8 @@ describe("a scoped run (#247)", () => {
     const entry = (format: "clap" | "lv2", entryRoot: string, uri: string) => ({
       format, root: entryRoot, files: [], plugins: [{ uri, outcome: "qualified" }], qualifiedAt: "2026-10-30T00:00:00Z", seconds: 1,
     });
-    const elsewhereClap = `clap:${join(root, "clap-elsewhere", "Surge XT.clap")}`;
-    const goneClap = `clap:${join(root, "clap-scanned", "removed.clap")}`;
+    const elsewhereClap = clapAddress(join(root, "clap-elsewhere", "Surge XT.clap"));
+    const goneClap = clapAddress(join(root, "clap-scanned", "removed.clap"));
     const elsewhereLv2 = "lv2:urn:test:elsewhere";
     const before: SyncState = {
       schema: SYNC_STATE_SCHEMA,

@@ -56,7 +56,8 @@ import { isRecordRefusal, keyId, keyLabel, shadowKeyOf, type ShadowKey, type Sto
 import { outputOfRows, rowsUnreadable } from "./row-judge.js";
 import { writeFileWhole } from "./whole-file.js";
 import type { SuitabilityRating } from "./rating.js";
-import { clapUri } from "./hosting-suitability.js";
+import { clapAddressParts, clapKey } from "./hosting-suitability.js";
+import { ensure } from "./contract-check.js";
 
 /** The codes of a measurement a record owes. */
 export const OWED_CODE = {
@@ -453,7 +454,15 @@ export function memoryPass(ctx: SyncContext, state: SyncState, options: { readon
   return count;
 }
 
+/**
+ * The probe target of a recorded CLAP plugin: its file from the entry's address key, else the record's first binary file
+ * under the entry's root.
+ * PRE: none (a key that is no CLAP address falls back to the record's file).
+ * POST: a clap target keyed `clapKey(record.plugin.id)` whose `binary` is the base name of `binaryPath`.
+ */
 function clapTarget(key: string, entry: SyncEntry, record: QualificationRecord): PluginTarget {
-  const file = key.startsWith("clap:") ? key.slice("clap:".length) : join(entry.root, record.binary.files[0]?.path ?? "");
-  return { format: "clap", uri: clapUri(record.plugin.id), bundle: entry.root, binary: basename(file), binaryPath: file };
+  const file = clapAddressParts(key)?.path ?? join(entry.root, record.binary.files[0]?.path ?? "");
+  const target: PluginTarget = { format: "clap", uri: clapKey(record.plugin.id), bundle: entry.root, binary: basename(file), binaryPath: file };
+  ensure(target.binary === basename(target.binaryPath ?? ""), "clapTarget: the binary is the base name of its path");
+  return target;
 }

@@ -3,7 +3,7 @@ name: release
 # A version tag builds the RPM (Fedora 45, x86_64 and aarch64) and the DEB (Debian trixie,
 # amd64 and arm64): every package in every cell (owner ruling 2026-11-26), signs them, publishes them into the rpm/ and deb/ trees of the OpenMixer Pages
 # repository and attaches them to the GitHub release, beside the `pnpm pack` tarball
-# openmixer-plugin-qualify-<version>.tgz (dist/ built in). Anything else builds unsigned trees and packs
+# openmixer-plugin-qualification-<version>.tgz (dist/ built in). Anything else builds unsigned trees and packs
 # and checks the tarball, and publishes nothing. The RPM and DEB builds are in Open-Mixer/.github; the
 # secrets are the organisation's. The npm registry has its own workflow, publish.yml.
 
@@ -83,8 +83,12 @@ jobs:
     name: Derive the build and install matrix
     runs-on: ubuntu-latest
     permissions:
-      contents: read
+      # contents: write is what reads a draft release, the devel tag's dependency set below
+      contents: write
     outputs:
+      # a public repository's devel tag whose build dependencies our hosts packed into the draft release devel/<tag>-deps:
+      # build-rpm.yml and build-deb.yml build against that set alone, and the install below does not run (installed)
+      deps-release: ${{ steps.deps.outputs.deps-release }}
       rpm-fedora: ${{ steps.derive.outputs.rpm-fedora }}
       rpm-arches: ${{ steps.derive.outputs.rpm-arches }}
       deb-suites: ${{ steps.derive.outputs.deb-suites }}
@@ -97,6 +101,14 @@ jobs:
       deb-cells: ${{ steps.cells.outputs.deb }}
       deb-count: ${{ steps.cells.outputs.deb-count }}
     steps:
+      # the condition build-rpm.yml's preflight finds the set under: a pushed v* tag of a public repository
+      - id: deps
+        if: startsWith(github.ref, 'refs/tags/v') && github.event_name == 'push' && github.event.repository.private == false
+        uses: Open-Mixer/.github/.github/actions/devel-deps@openmixer-v1
+        with:
+          mode: find
+          tag: ${{ github.ref_name }}
+          token: ${{ github.token }}
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event_name == 'workflow_dispatch' && inputs.source-ref && format('refs/tags/{0}', inputs.source-ref) || '' }}
@@ -134,7 +146,7 @@ jobs:
       # build dependencies (Open-Mixer/.github#329). A staging dry run publishes nothing; never a release, a tag or staged
       staging: ${{ (inputs.staging == true && inputs.publish != true) || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && inputs.publish != true && inputs.staged != true && !inputs.source-ref && vars.OMX_DEVEL_CHANNEL != '') }}
       channel-level: ${{ (inputs.publish != true && inputs.channel-level) || ((github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && inputs.publish != true && inputs.staged != true && !inputs.source-ref) && vars.OMX_DEVEL_CHANNEL || '') }}
-      package-name: plugin-qualify
+      package-name: plugin-qualification
       publish: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')) || inputs.publish == true }}
       source-ref: ${{ github.event_name == 'workflow_dispatch' && inputs.source-ref || '' }}
       republish: ${{ github.event_name == 'workflow_dispatch' && inputs.republish == true }}
@@ -161,7 +173,7 @@ jobs:
       # build dependencies (Open-Mixer/.github#329). A staging dry run publishes nothing; never a release, a tag or staged
       staging: ${{ (inputs.staging == true && inputs.publish != true) || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && inputs.publish != true && inputs.staged != true && !inputs.source-ref && vars.OMX_DEVEL_CHANNEL != '') }}
       channel-level: ${{ (inputs.publish != true && inputs.channel-level) || ((github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && inputs.publish != true && inputs.staged != true && !inputs.source-ref) && vars.OMX_DEVEL_CHANNEL || '') }}
-      package-name: plugin-qualify
+      package-name: plugin-qualification
       publish: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')) || inputs.publish == true }}
       source-ref: ${{ github.event_name == 'workflow_dispatch' && inputs.source-ref || '' }}
       republish: ${{ github.event_name == 'workflow_dispatch' && inputs.republish == true }}
@@ -186,7 +198,11 @@ jobs:
     # not on a staged run: it reads packages a staged run does not build; no cell, no job. Each kind is judged on its
     # own build: a kind whose devel merge was served and skipped (Open-Mixer/.github#297, skipped == 'true') has no
     # artifact and drops out of the cells, and the kind that was built is still installed (#192)
-    if: ${{ !cancelled() && inputs.staged != true && ((needs.rpm.outputs.skipped != 'true' && needs.matrix.outputs.rpm-count != '0') || (needs.deb.outputs.skipped != 'true' && needs.matrix.outputs.deb-count != '0')) }}
+    # nor on a devel tag with its dependency set (matrix deps-release): the set holds the build's dependencies, never the run-time
+    # packages released after this one (plugin-hostd, plugin-qualification-db), and the channel the job would add is production,
+    # which serves none of the wave; build-rpm.yml's and build-deb.yml's own install checks skip that tag the same way, and the
+    # devel channel's install proves the package once it is handed off
+    if: ${{ !cancelled() && inputs.staged != true && needs.matrix.outputs.deps-release == '' && ((needs.rpm.outputs.skipped != 'true' && needs.matrix.outputs.rpm-count != '0') || (needs.deb.outputs.skipped != 'true' && needs.matrix.outputs.deb-count != '0')) }}
     runs-on: ${{ matrix.cell.runner }}
     timeout-minutes: 20
     permissions:
@@ -213,17 +229,17 @@ jobs:
         uses: actions/download-artifact@v4
         continue-on-error: ${{ github.event_name == 'workflow_dispatch' && inputs.catch-up == true }}
         with:
-          name: ${{ matrix.cell.fedora && format('plugin-qualify-rpms-fc{0}-{1}', matrix.cell.fedora, matrix.cell.arch) || format('plugin-qualify-debs-{0}-{1}', matrix.cell.suite, matrix.cell.arch) }}
+          name: ${{ matrix.cell.fedora && format('plugin-qualification-rpms-fc{0}-{1}', matrix.cell.fedora, matrix.cell.arch) || format('plugin-qualification-debs-{0}-{1}', matrix.cell.suite, matrix.cell.arch) }}
           path: pkgs
 
       - name: Say a cell the catch-up did not build is skipped
         if: steps.pkgs.outcome != 'success'
         env:
-          ARTIFACT: ${{ matrix.cell.fedora && format('plugin-qualify-rpms-fc{0}-{1}', matrix.cell.fedora, matrix.cell.arch) || format('plugin-qualify-debs-{0}-{1}', matrix.cell.suite, matrix.cell.arch) }}
+          ARTIFACT: ${{ matrix.cell.fedora && format('plugin-qualification-rpms-fc{0}-{1}', matrix.cell.fedora, matrix.cell.arch) || format('plugin-qualification-debs-{0}-{1}', matrix.cell.suite, matrix.cell.arch) }}
         run: |
           echo "::notice::catch-up: $ARTIFACT was not built by this run (the channel serves that cell), so it is not installed here"
 
-      # the OpenMixer channel serves omx-clap-host (omx-clap-scan) and omx-clap-libs (libomx-clap1 on Debian: the hosting codes'
+      # the OpenMixer channel serves omx-clap-host (omx-clap-scan) and omx-clap (libomx-clap1 on Debian: the hosting codes'
       # TypeScript modules), which the package depends on, and the CLAP headers the fixtures build
       # against on Debian. The package alone pulls no development package; the fixtures' build tools
       # come after that check.
@@ -256,19 +272,19 @@ jobs:
             done
             return 1
           }
-          # the main package requires plugin-hostd-contract, which ships the qualification domain: dnf takes it from the channel
-          dnf_retry ./pkgs/plugin-qualify-[0-9]*."$ARCH".rpm
+          # the qualification domain is this build's plugin-qualification-contract, installed with the main package; the rest
+          # of what it requires dnf takes from the channel
+          dnf_retry ./pkgs/plugin-qualification-contract-[0-9]*.noarch.rpm ./pkgs/plugin-qualification-[0-9]*."$ARCH".rpm
           # the store's commands come with the package; the store's base comes with the records package, which the sync
           # below reads: an absent base is an empty base layer (the sync says so once), and no record file stands in for it
           rpm -q plugin-qualification-db plugin-qualification-db-write
-          dnf_retry plugin-qualification-records
           rpm -q omx-clap-host
-          rpm -qf /usr/share/omx-clap/ts | grep -q '^omx-clap-libs-[0-9]'
+          rpm -qf /usr/share/omx-clap/ts | grep -q '^omx-clap-[0-9]'
           if rpm -qa --qf '%{NAME}\n' | grep -E -- '-devel$'; then echo "plugin-qualify pulled a -devel package"; exit 1; fi
           # mod-host is only suggested: the install with weak dependencies on does not pull it, so the qualification below
           # runs on a machine without it
-          rpm -q --suggests plugin-qualify | grep -qx mod-host
-          if rpm -q --recommends --requires plugin-qualify | grep -q mod-host; then echo "plugin-qualify needs or recommends mod-host"; exit 1; fi
+          rpm -q --suggests plugin-qualification | grep -qx mod-host
+          if rpm -q --recommends --requires plugin-qualification | grep -q mod-host; then echo "plugin-qualify needs or recommends mod-host"; exit 1; fi
           if rpm -q mod-host; then echo "plugin-qualify pulled mod-host"; exit 1; fi
           dnf_retry --setopt=install_weak_deps=False gcc make pkgconf-pkg-config clap-devel lv2-devel
 
@@ -296,18 +312,18 @@ jobs:
         if: matrix.cell.suite && steps.pkgs.outcome == 'success'
         run: |
           set -euo pipefail
-          # the main package depends on plugin-hostd-contract, which ships the qualification domain: apt takes it from the channel
-          apt-get install -y ./pkgs/"$SUITE"/plugin-qualify_*.deb
+          # the qualification domain is this build's plugin-qualification-contract, installed with the main package; the rest
+          # of what it depends on apt takes from the channel
+          apt-get install -y ./pkgs/"$SUITE"/plugin-qualification-contract_*.deb ./pkgs/"$SUITE"/plugin-qualification_*.deb
           # the store's commands come with the package; the store's base comes with the records package, which the sync
           # below reads: an absent base is an empty base layer (the sync says so once), and no record file stands in for it
           dpkg -s plugin-qualification-db plugin-qualification-db-write >/dev/null
-          apt-get install -y plugin-qualification-records
           dpkg -s omx-clap-host >/dev/null
           dpkg -S /usr/share/omx-clap/ts | grep -q '^libomx-clap1'
           if dpkg-query -W -f '${Package}\n' | grep -E -- '-dev$'; then echo "plugin-qualify pulled a -dev package"; exit 1; fi
           # mod-host is only suggested, and the qualification below runs without it
-          dpkg-query -W -f '${Suggests}\n' plugin-qualify | grep -qw mod-host
-          if dpkg-query -W -f '${Depends} ${Recommends}\n' plugin-qualify | grep -qw mod-host; then echo "plugin-qualify needs or recommends mod-host"; exit 1; fi
+          dpkg-query -W -f '${Suggests}\n' plugin-qualification | grep -qw mod-host
+          if dpkg-query -W -f '${Depends} ${Recommends}\n' plugin-qualification | grep -qw mod-host; then echo "plugin-qualify needs or recommends mod-host"; exit 1; fi
           if dpkg -s mod-host >/dev/null 2>&1; then echo "plugin-qualify pulled mod-host"; exit 1; fi
           apt-get install -y --no-install-recommends gcc libc6-dev make pkgconf clap-headers lv2-dev
         env:
@@ -315,12 +331,12 @@ jobs:
 
       # a module the installed program imports at run time that the package does not carry (ajv, for the qualification
       # domain's reader) fails here by name, before any plugin is measured; the domain itself opens from the contract
-      # directory plugin-hostd-contract installed
+      # directory plugin-qualification-contract installed
       - name: The installed program loads its run-time modules and its domain
         if: steps.pkgs.outcome == 'success'
         run: |
           set -euo pipefail
-          dir=/usr/lib/node_modules/@openmixer/plugin-qualify
+          dir=/usr/lib/node_modules/@openmixer/plugin-qualification
           node --input-type=module -e "
             const { openQualificationDomainAt } = await import('$dir/dist/qualification-domain-node.js');
             await import('$dir/dist/index.js');
@@ -340,13 +356,33 @@ jobs:
           packaging/check-installed.sh "$RUNNER_TEMP/fixture/fixtures/rt-safe.clap" "$RUNNER_TEMP/fixture/fixtures/rt-unsafe.clap" \
             "$RUNNER_TEMP/fixture/fixtures/lv2"
 
+  # the pack runs the package's build (prepare), which links the installed nodejs-plugin-hostd-protocol (tools/link-installed.mjs,
+  # the codec of a plugin's identity: on no registry) and reads omx-clap's and omx-dsp's installed data: the spec's
+  # BuildRequires, from the OpenMixer channel in a fedora:45 container, as the rpm build has them. On ubuntu-latest none of
+  # them is there and pnpm install failed at link-installed. A devel tag with its dependency set reads no channel here (it
+  # would install production's): its tarball is not attached anywhere, so the job is skipped for it, as the install check is
   pack:
     name: pnpm pack
+    needs: matrix
+    if: ${{ needs.matrix.outputs.deps-release == '' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    container:
+      image: fedora:45
     steps:
+      - run: dnf install -y --setopt=install_weak_deps=False git libatomic dnf5-plugins
       - uses: actions/checkout@v4
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - name: Add the OpenMixer channel
+        uses: Open-Mixer/.github/.github/actions/add-openmixer@openmixer-v1
+        with:
+          # as the install check above: a devel push reads staging, a wave's run its devel channel and base above it
+          staging: ${{ github.event_name == 'push' && github.ref == 'refs/heads/devel' }}
+          devel-channel: ${{ ((startsWith(github.event_name, 'pull_request') && github.base_ref == 'devel') || (github.event_name == 'push' && github.ref == 'refs/heads/devel') || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main')) && vars.OMX_DEVEL_CHANNEL || '' }}
+          devel-base: ${{ ((startsWith(github.event_name, 'pull_request') && github.base_ref == 'devel') || (github.event_name == 'push' && github.ref == 'refs/heads/devel') || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main')) && vars.OMX_DEVEL_BASE || '' }}
+      - name: The build's dependencies, as the spec declares them
+        run: dnf builddep -y --setopt=install_weak_deps=False packaging/plugin-qualification.spec
       - uses: actions/setup-node@v4
         with:
           node-version: 26
@@ -364,7 +400,7 @@ jobs:
         run: |
           set -euo pipefail
           pnpm pack --pack-destination pack
-          node packaging/check-tarball.mjs pack/openmixer-plugin-qualify-*.tgz
+          node packaging/check-tarball.mjs pack/openmixer-plugin-qualification-*.tgz
       - uses: actions/upload-artifact@v4
         with:
           name: pnpm-pack

@@ -50,6 +50,7 @@
  * (the line still prints with what was read).
  */
 #define _GNU_SOURCE
+#include <assert.h>
 #include <dirent.h>
 #include <dlfcn.h>
 #include <errno.h>
@@ -69,8 +70,8 @@
 
 #include <clap/clap.h>
 #include <plugin-db/pin.h>
-#include <plugin-hostd/protocol.h>
-#include <omxcontract/omx_json_write.h>
+#include <plugin-hostd-protocol/surface.h>
+#include <omx-contract/json_write.h>
 
 #include "pool-host.h"
 #include "rt-interpose.h"
@@ -412,7 +413,7 @@ static const clap_host_t g_clap_host = {
   .host_data = NULL,
   .name = "plugin-qualify",
   .vendor = "OpenMixer",
-  .url = "https://github.com/Open-Mixer/plugin-qualify",
+  .url = "https://github.com/Open-Mixer/plugin-qualification",
   .version = "1",
   .get_extension = host_get_extension,
   .request_restart = host_request,
@@ -1220,7 +1221,7 @@ static int utf8_length(const unsigned char *s) {
   return 0;
 }
 
-/* a JSON string, each byte spelled by omx-contract's one writer (<omxcontract/omx_json_write.h>); a byte that is no
+/* a JSON string, each byte spelled by omx-contract's one writer (<omx-contract/json_write.h>); a byte that is no
  * UTF-8 becomes ? */
 static void put_string(const char *s) {
   const unsigned char *p = (const unsigned char *)(s ? s : "");
@@ -1257,9 +1258,22 @@ static size_t count_strings(const char *const *list) {
   return n;
 }
 
+/**
+ * Writes the head of a plugin's line: its key (formatted by plugin-hostd-protocol's codec), format, id, binary and the host
+ * extensions offered to it.
+ * PRE: `id`, `path` and `sha256` are non-NULL strings.
+ * POST: the head is written to g_out; the extensions written are the host's own and every offerable one offered, at most
+ * HOST_EXTENSION_COUNT + OFFERABLE_COUNT.
+ */
 static void put_head(const char *id, const char *path, const char *sha256) {
-  char *uri = NULL;
-  if (asprintf(&uri, "urn:clap:%s", id) < 0) uri = NULL;
+  assert(id != NULL && path != NULL && sha256 != NULL);
+  /* the plugin's key, formatted by plugin-hostd-protocol's codec (the domain identity's grammar) */
+  size_t size = strlen(PHD_CLAP_KEY_PREFIX) + strlen(id) + 1;
+  char *uri = malloc(size);
+  if (uri && phd_clap_key_format(id, uri, size) != 0) {
+    free(uri);
+    uri = NULL;
+  }
   fprintf(g_out, "{\"uri\":");
   put_string(uri);
   free(uri);
@@ -1276,6 +1290,7 @@ static void put_head(const char *id, const char *path, const char *sha256) {
   for (size_t k = 0; k < OFFERABLE_COUNT; k++)
     if (g_offered[k]) offered[n++] = OFFERABLE[k].id;
   offered[n] = NULL;
+  assert(n >= HOST_EXTENSION_COUNT && n <= HOST_EXTENSION_COUNT + OFFERABLE_COUNT);
   put_strings(offered, n);
 }
 

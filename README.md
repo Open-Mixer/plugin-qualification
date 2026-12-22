@@ -22,7 +22,7 @@ sudo apt update
 sudo apt install plugin-qualify
 ```
 
-The npm package (`npm install -g @openmixer/plugin-qualify`) carries the TypeScript command only;
+The npm package (`npm install -g @openmixer/plugin-qualification`) carries the TypeScript command only;
 the native CLAP prober and LV2 measurer come with the RPM or DEB.
 
 ## Start
@@ -44,6 +44,11 @@ Exit code: `0` every plugin qualified, `1` some did not, `2` something could not
 ([docs/overview.md](docs/overview.md)): the measurement grid, the verdicts and what they mean,
 host profiles, the JSON document, qualifying every plugin on a machine and keeping the records.
 Building from a checkout: [BUILDING.md](BUILDING.md).
+
+New to it? [docs/QUALIFICATION.md](docs/QUALIFICATION.md) explains, in plain terms, what each check does and why,
+what the verdicts mean, how to read a record and how to reproduce a verdict;
+[docs/QUALIFICATION-ANALYSIS.md](docs/QUALIFICATION-ANALYSIS.md) compares it with pluginval, clap-validator,
+lv2lint, Carla's discovery and MOD's validation, and names its limits.
 
 ## Licence
 

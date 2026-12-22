@@ -38,17 +38,22 @@ export function searchPathClause(lv2: readonly string[], clap: readonly string[]
 const PATH_FLAGS = { "--lv2-path": "lv2", "--lv2-extra": "lv2", "--clap-path": "clap", "--clap-extra": "clap" } as const;
 
 /**
- * A fixture's sync flags with the search path flags of before plugin-qualify#9 taken out, and the search path they
+ * A fixture's sync flags with the search path flags of before plugin-qualification#9 taken out, and the search path they
  * named as a plugin-hostd --search-path stand-in: the LV2 list is --lv2-path then --lv2-extra, the CLAP one --clap-path
  * then --clap-extra.
+ * PRE: every path flag of `argv` is followed by its value (a `:`-separated list); a flag left last with none is refused by a
+ * throw.
+ * POST: no path flag is left in the returned `argv` (checked); every other word of `argv` keeps its order.
  */
 export function splitPathFlags(argv: readonly string[]): { argv: string[]; run: SearchPathRun; lv2: string[]; clap: string[] } {
   const out: string[] = [];
   const lists = { lv2: [] as string[], clap: [] as string[] };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]!;
-    if (a in PATH_FLAGS) lists[PATH_FLAGS[a as keyof typeof PATH_FLAGS]].push(...(argv[++i] ?? "").split(":").filter((d) => d !== ""));
-    else out.push(a);
+    if (!(a in PATH_FLAGS)) out.push(a);
+    else if (i + 1 >= argv.length) throw new Error(`splitPathFlags: ${a} names no directory list`);
+    else lists[PATH_FLAGS[a as keyof typeof PATH_FLAGS]].push(...argv[++i]!.split(":").filter((d) => d !== ""));
   }
+  if (out.some((a) => a in PATH_FLAGS)) throw new Error("splitPathFlags: POST: a path flag is left among the sync flags");
   return { argv: out, run: searchPathOf(lists.lv2, lists.clap), lv2: lists.lv2, clap: lists.clap };
 }

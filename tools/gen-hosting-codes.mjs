@@ -49,11 +49,18 @@ export async function hostingCodesFileFrom(dir) {
   return hostingCodesFile(flattenHostingTables(await loadHostingTables(dir)));
 }
 
+/**
+ * The message of a run that found no omx-clap TypeScript modules, and the three ways to give it some.
+ * PRE: none (the candidates are read from the environment as `clapTsDirCandidates` reads them).
+ * POST: one sentence naming every candidate directory looked in.
+ */
 function absent() {
-  return (
-    `omx-clap's TypeScript modules were not found in any of: ${clapTsDirCandidates().join(', ')}. ` +
-    'Install omx-clap-libs (its modules in /usr/share/omx-clap/ts), set OMX_CLAP_TSDIR to its tsdir, or run make -C native deps.'
-  );
+  const candidates = clapTsDirCandidates();
+  const message =
+    `omx-clap's TypeScript modules were not found in any of: ${candidates.join(', ')}. ` +
+    'Install omx-clap (its modules in /usr/share/omx-clap/ts), set OMX_CLAP_TSDIR to its tsdir, or run make -C native deps.';
+  if (!candidates.every((d) => message.includes(d))) throw new Error('gen-hosting-codes: the message names every directory looked in');
+  return message;
 }
 
 async function main() {

@@ -13,9 +13,11 @@ Each plugin runs in processes of its own under a wall clock (\fBbudget_s\fR). On
 refused is recorded as such, and the run goes on to the next. Each record is put in the qualification store,
 where plugin-hostd reads every pin and verdict; the sync writes no pin file and sends plugin-hostd nothing.
 .PP
-A plugin that is no longer found, or whose bytes changed, leaves nothing behind: its pin, its qualification
-record in the qualification store, and its descriptor are removed; the daemon reads its pins from the store, so
-nothing is sent to it. Nothing is removed in a run that could not read a plugin bundle.
+A plugin that is no longer found loses its records of this host class in the qualification store, where the daemon
+reads its pin, and its descriptor. A record of another class stays: this machine could not make it again. One whose
+bytes changed keeps the record of its earlier bytes until the store holds a measured one of the new bytes: a run
+that brought none (no JACK server, an engine that played, a crash, no memory, no time) takes nothing away, and the kept
+record answers for its own bytes only. Nothing is removed in a run that could not read a plugin bundle.
 .PP
 Before a plugin is measured, the qualification store is asked for its records (\fBplugin\-qualification\-db\fR). A record
 applies only when the files of the installed item are exactly the record's list, each with the digest it recorded, the

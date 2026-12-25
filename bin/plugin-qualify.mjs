@@ -10,8 +10,8 @@
  * judged from the probe output it writes: the verdict and the qualification record, per host profile.
  * `plugin-qualify compare` runs the plugins through omx-clap-host, plugin-hostd, mod-host and jalv with the same checks
  * (tools/compare-run.mjs).
- * `--all` finds the LV2 plugins of the bundles on the LV2 path, then the CLAP plugins on the standard CLAP search path (`CLAP_PATH`, then `~/.clap`, then
- * `/usr/lib/clap`). `plugin-qualify judge` judges probe outputs already written.
+ * `--all` finds the LV2 plugins of the bundles on the LV2 path, then the CLAP plugins on the standard CLAP search path (`CLAP_PATH`, then the declared
+ * default list, plugin-hostd-protocol's domain search-paths). `plugin-qualify judge` judges probe outputs already written.
  */
 import "../dist/qualification-cli-start.js";
 import { existsSync, readFileSync } from "node:fs";

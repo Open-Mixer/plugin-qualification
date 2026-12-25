@@ -19,7 +19,11 @@
  *                   that loads it dies before it can list a parameter.
  *   hangs.clap      built with -DFIXTURE_HANGS, the gain whose process() never returns.
  *   rate-pinned.clap built with -DFIXTURE_RATE_PINNED, the gain that aborts when one instance is activated again at
- *                   another rate than its first: each rate is judged in a fresh instance, so it measures at every rate.
+ *                   another rate than its first, which the CLAP spec allows after a deactivate: a defect, which
+ *                   clap-qualify reports (headlessOk false, its reactivation named), never routes around.
+ *   reactivation-trace.clap built with -DFIXTURE_TRACE, the rt-safe gain that writes each step of its life to stderr
+ *                   (`fixture-trace <pid> <instance> init|activate <rate>|deactivate|destroy`): the order a host
+ *                   takes an instance through, read by the test that one instance is activated again at each rate.
  *   worker-allocates.clap built with -DFIXTURE_WORKER=1, the rt-safe gain with a thread of its own, started at init
  *                   and joined at destroy, that allocates and frees every 100 us while it lives, as LSP's do: its
  *                   process() is clean, its thread is not (D20, plugin-qualification#53). Every WORKER_MEET_EVERY-th
@@ -31,6 +35,7 @@
  *
  * Nothing else differs, so a verdict that tells them apart is the interposer's count and nothing else.
  */
+#include <assert.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdatomic.h>
@@ -44,6 +49,15 @@
 #define FIXTURE_STR_(x) #x
 #define FIXTURE_STR(x) FIXTURE_STR_(x)
 
+#ifdef FIXTURE_TRACE
+#include <unistd.h>
+/* one line per step of the instance's life, on the main thread only: never from process() */
+#define FIXTURE_TRACE_STEP(p, ...) \
+  (fprintf(stderr, "fixture-trace %ld %p ", (long)getpid(), (const void *)(p)), fprintf(stderr, __VA_ARGS__), fputc('\n', stderr))
+#else
+#define FIXTURE_TRACE_STEP(p, ...) ((void)(p))
+#endif
+
 #if defined FIXTURE_DELAY && defined FIXTURE_UNDECLARED
 #define FIXTURE_ID "org.freemixer.plugin-qualify.fixture.undeclared-delay"
 #define FIXTURE_NAME "delay that declares no latency"
@@ -56,6 +70,9 @@
 #elif defined FIXTURE_RATE_PINNED
 #define FIXTURE_ID "org.freemixer.plugin-qualify.fixture.rate-pinned"
 #define FIXTURE_NAME "gain that aborts when activated again at another rate"
+#elif defined FIXTURE_TRACE
+#define FIXTURE_ID "org.freemixer.plugin-qualify.fixture.reactivation-trace"
+#define FIXTURE_NAME "gain that writes each step of its life"
 #elif defined FIXTURE_HANGS
 #define FIXTURE_ID "org.freemixer.plugin-qualify.fixture.hangs"
 #define FIXTURE_NAME "gain whose process never returns"
@@ -161,8 +178,15 @@ static void *worker_main(void *arg) {
 #define FIXTURE_LEAK -2.1e-5f
 #endif
 
+/**
+ * clap_plugin.init.
+ * PRE: `p` is an instance of this file.
+ * POST: none: a build that dies here does not return.
+ */
 static bool gain_init(const clap_plugin_t *p) {
+  assert(p && p->plugin_data);
   (void)p;
+  FIXTURE_TRACE_STEP(p, "init");
 #ifdef FIXTURE_CRASHES_AT_LOAD
   raise(SIGSEGV);
 #endif
@@ -175,7 +199,15 @@ static bool gain_init(const clap_plugin_t *p) {
 #endif
   return true;
 }
+
+/**
+ * clap_plugin.destroy.
+ * PRE: `p` is an instance of this file.
+ * POST: none: `p` is freed.
+ */
 static void gain_destroy(const clap_plugin_t *p) {
+  assert(p && p->plugin_data);
+  FIXTURE_TRACE_STEP(p, "destroy");
 #ifdef FIXTURE_WORKER
   struct gain *g = p->plugin_data;
   if (g->started) {
@@ -185,8 +217,16 @@ static void gain_destroy(const clap_plugin_t *p) {
 #endif
   free(p->plugin_data);
 }
+
+/**
+ * clap_plugin.activate.
+ * PRE: `p` is an instance of this file and `rate` is above 0.
+ * POST: none: false only when the build that takes memory gets none.
+ */
 static bool gain_activate(const clap_plugin_t *p, double rate, uint32_t min, uint32_t max) {
+  assert(p && p->plugin_data && rate > 0);
   (void)p; (void)rate; (void)min; (void)max;
+  FIXTURE_TRACE_STEP(p, "activate %.0f", rate);
 #ifdef FIXTURE_RATE_PINNED
   {
     struct gain *g = p->plugin_data;
@@ -203,7 +243,15 @@ static bool gain_activate(const clap_plugin_t *p, double rate, uint32_t min, uin
 #endif
   return true;
 }
+
+/**
+ * clap_plugin.deactivate.
+ * PRE: `p` is an instance of this file.
+ * POST: none.
+ */
 static void gain_deactivate(const clap_plugin_t *p) {
+  assert(p && p->plugin_data);
+  FIXTURE_TRACE_STEP(p, "deactivate");
 #ifdef FIXTURE_HOGS_MB
   struct gain *g = p->plugin_data;
   free(g->hog);

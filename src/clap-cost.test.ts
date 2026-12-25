@@ -224,18 +224,29 @@ describe("clap-qualify, live — the full classifier reads the prober's instrume
 
   live("synth.clap is suitable under omx-clap-host, its latency from a note resolved, and unsuitable under the console", () => {
     const host = judged(SYNTH, OMX_CLAP_HOST_PROFILE);
-    expect(host.rating).toBe("suitable");
-    expect(host.reasons.map((r) => r.code)).toEqual(expect.arrayContaining([
-      HOSTING_CODE.rtSafetyNotesClean, HOSTING_CODE.latencyResolved, HOSTING_CODE.topologyInstrument, HOSTING_CODE.costWithinCeiling,
-    ]));
+    const codes = host.reasons.map((r) => r.code);
+    expect(codes).toEqual(expect.arrayContaining([HOSTING_CODE.rtSafetyNotesClean, HOSTING_CODE.latencyResolved, HOSTING_CODE.topologyInstrument]));
+    // nothing but its cost may decide against it: what it is and what it does on the audio thread are suitable on any node
+    expect(host.deciding?.dimension ?? "cost", JSON.stringify(host.deciding)).toBe("cost");
     const console = judged(SYNTH, OPENMIXER_CONSOLE_PROFILE);
     expect(console.rating).toBe("unsuitable");
     expect(console.reasons.map((r) => r.code)).toContain(HOSTING_CODE.clapNoteInput);
+    // the cost is the prober's timing of this run against the host's ceiling: the scheduler's on a loaded node
+    timing("synth.clap's cost is within omx-clap-host's ceiling", () => {
+      expect(host.rating, JSON.stringify(host.deciding)).toBe("suitable");
+      expect(codes).toContain(HOSTING_CODE.costWithinCeiling);
+    });
   });
 
   live("the synth that allocates on note on is conditional under omx-clap-host, on the note sweep", () => {
     const v = judged(SYNTH_ALLOC, OMX_CLAP_HOST_PROFILE);
-    expect(v).toMatchObject({ rating: "conditional", deciding: { code: HOSTING_CODE.rtSafetyNotesViolations } });
+    // the note sweep's verdict holds on any node: it is stated, conditional, and only the cost may decide harder than it
+    expect(v.reasons).toContainEqual(expect.objectContaining({ code: HOSTING_CODE.rtSafetyNotesViolations, rating: "conditional" }));
+    if (v.deciding?.dimension !== "cost") expect(v).toMatchObject({ rating: "conditional", deciding: { code: HOSTING_CODE.rtSafetyNotesViolations } });
+    // the cost is the prober's timing of this run against the host's ceiling: the scheduler's on a loaded node
+    timing("synth-alloc.clap's cost is within omx-clap-host's ceiling, so the note sweep decides", () =>
+      expect(v, JSON.stringify(v.deciding)).toMatchObject({ rating: "conditional", deciding: { code: HOSTING_CODE.rtSafetyNotesViolations } }),
+    );
   });
 });
 

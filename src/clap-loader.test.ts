@@ -20,7 +20,6 @@ import {
   CLAP_SCAN_TOOL_DEFAULT,
   CLAP_SCAN_TOOL_ENV,
   CLAP_SYSTEM_DIR_ENV,
-  CLAP_SYSTEM_DIR,
 } from "./qualify-declarations.js";
 import {
   ClapScanError,
@@ -34,6 +33,7 @@ import {
   type ClapScanRun,
 } from "./clap-loader.js";
 import { lv2Loader } from "./lv2-loader.js";
+import { declaredSearchPath, inHome } from "./search-paths-domain.js";
 import { resolveTargets } from "./qualify-cli.js";
 import { clapQualifyToolPath } from "./tool-paths.js";
 import { clapKey } from "./hosting-suitability.js";
@@ -362,8 +362,10 @@ describe("enum labels, modules and remote-control pages — the controls fixture
 
 describe("--all — the standard CLAP search path", () => {
   it("CLAP_PATH's entries first, in order, then ~/.clap, then /usr/lib/clap, once each", () => {
-    expect(clapSearchPath({ [CLAP_PATH_ENV]: "/a::/b:/a" }, "/home/u")).toEqual(["/a", "/b", "/home/u/.clap", CLAP_SYSTEM_DIR]);
-    expect(clapSearchPath({}, "/home/u")).toEqual(["/home/u/.clap", "/usr/lib/clap"]);
+    const declared = declaredSearchPath("clap").map((d) => inHome(d, "/home/u"));
+    expect(clapSearchPath({ [CLAP_PATH_ENV]: "/a::/b:/a" }, "/home/u")).toEqual(["/a", "/b", ...declared]);
+    expect(clapSearchPath({}, "/home/u")).toEqual(declared);
+    expect(declared[0]).toBe("/home/u/.clap");
     // the system directory can be named instead, so a test or a package root does not read the host's
     expect(clapSearchPath({ [CLAP_PATH_ENV]: "/a", [CLAP_SYSTEM_DIR_ENV]: "/srv/root/usr/lib/clap" }, "/home/u")).toEqual(["/a", "/home/u/.clap", "/srv/root/usr/lib/clap"]);
   });

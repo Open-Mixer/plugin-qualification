@@ -427,8 +427,9 @@ class Lv2RoundTrip(unittest.TestCase):
         # integer port and a toggled port, never sent a value between) the 28, synth-crash (plugin-qualification#28: an
         # instrument that dies past 32 notes in a block) the 29, and synth-decay (plugin-qualification#26: a voice that ends
         # 100 ms after its note on) the 30, and worker-allocates (D20, #53: the rt-safe bundle under another uri, with a thread
-        # of its own that allocates while run() spins) the 31
-        self.assertEqual(len(self.rows), 31)
+        # of its own that allocates while run() spins) the 31, and lv2-state and lv2-state-drops (state.lv2, the state check:
+        # a trim kept through state:interface, and one that drops it on restore) the 33
+        self.assertEqual(len(self.rows), 33)
 
     def test_a_duplicate_port_symbol_refuses_the_descriptor_by_its_code_naming_the_symbol(self):
         """eq10qs's TTL names both output meters out_2_vu_ctl (EQ10Q's eq1qs..eq10qs): not drawn, refused."""

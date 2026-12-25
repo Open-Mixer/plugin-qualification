@@ -1,0 +1,38 @@
+@prefix atom: <http://lv2plug.in/ns/ext/atom#> .
+@prefix doap: <http://usefulinc.com/ns/doap#> .
+@prefix lv2:  <http://lv2plug.in/ns/lv2core#> .
+@prefix patch: <http://lv2plug.in/ns/ext/patch#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix state: <http://lv2plug.in/ns/ext/state#> .
+@prefix urid: <http://lv2plug.in/ns/ext/urid#> .
+
+# The state check's fixtures: a level port and a patch:writable trim, the trim kept through state:interface.
+
+<urn:plugin-qualify:fixture:lv2-state#trim> a lv2:Parameter ; rdfs:label "trim" ; rdfs:range atom:Float ;
+  lv2:minimum -1.0 ; lv2:maximum 1.0 ; lv2:default 0.0 .
+
+<urn:plugin-qualify:fixture:lv2-state> a lv2:Plugin , lv2:AmplifierPlugin ;
+  doap:name "state restored faithfully" ;
+  lv2:requiredFeature urid:map ;
+  lv2:extensionData state:interface ;
+  patch:writable <urn:plugin-qualify:fixture:lv2-state#trim> ;
+  lv2:port [ a lv2:InputPort , atom:AtomPort ; atom:bufferType atom:Sequence ;
+             atom:supports patch:Message ; lv2:designation lv2:control ;
+             lv2:index 0 ; lv2:symbol "control" ; lv2:name "Control" ] ,
+           [ a lv2:InputPort , lv2:ControlPort ; lv2:index 1 ; lv2:symbol "level" ; lv2:name "Level" ;
+             lv2:default 0.5 ; lv2:minimum 0.0 ; lv2:maximum 1.0 ] ,
+           [ a lv2:AudioPort , lv2:InputPort ; lv2:index 2 ; lv2:symbol "in" ; lv2:name "In" ] ,
+           [ a lv2:AudioPort , lv2:OutputPort ; lv2:index 3 ; lv2:symbol "out" ; lv2:name "Out" ] .
+
+<urn:plugin-qualify:fixture:lv2-state-drops> a lv2:Plugin , lv2:AmplifierPlugin ;
+  doap:name "state restore drops the trim" ;
+  lv2:requiredFeature urid:map ;
+  lv2:extensionData state:interface ;
+  patch:writable <urn:plugin-qualify:fixture:lv2-state#trim> ;
+  lv2:port [ a lv2:InputPort , atom:AtomPort ; atom:bufferType atom:Sequence ;
+             atom:supports patch:Message ; lv2:designation lv2:control ;
+             lv2:index 0 ; lv2:symbol "control" ; lv2:name "Control" ] ,
+           [ a lv2:InputPort , lv2:ControlPort ; lv2:index 1 ; lv2:symbol "level" ; lv2:name "Level" ;
+             lv2:default 0.5 ; lv2:minimum 0.0 ; lv2:maximum 1.0 ] ,
+           [ a lv2:AudioPort , lv2:InputPort ; lv2:index 2 ; lv2:symbol "in" ; lv2:name "In" ] ,
+           [ a lv2:AudioPort , lv2:OutputPort ; lv2:index 3 ; lv2:symbol "out" ; lv2:name "Out" ] .

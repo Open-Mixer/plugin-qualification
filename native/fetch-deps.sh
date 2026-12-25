@@ -4,7 +4,7 @@
 #
 # The headers the prober builds against, each at a release tag: the CLAP SDK, plugin-db (pin.h) and plugin-hostd
 # (its protocol.h).
-# The omx-contract C header the LV2 measurer reads its rates from, at the version the packages require,
+# The omx-contract C headers every tool writes its JSON strings through, at the version the packages require,
 # for a build with no omx-contract-devel installed.
 # omx-clap-core's LV2 feature provider, the static libomx-clap-lv2 and its header, at the version the
 # packages require, built against the fetched CLAP headers and installed into <dir>/omx-clap-lv2, for a

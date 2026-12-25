@@ -129,9 +129,9 @@ callback is only seen by playing it. An allocation, lock or system call while it
 
 A sampler or drum machine with nothing loaded is silent by design. When an LV2 instrument declares a content
 parameter (a `patch:writable` parameter whose range is `atom:Path`, as samplv1 and drumkv1 do), the isolated-host
-run first gives it a short sample through that parameter. **Not built yet**: qualifying a sampler with real
-content loaded, so its memory figure is that of a real library (plugin-qualification#253: Sfizz's record holds its
-default sine, 9.5 MB, where a real SFZ takes 175 to 210 MB).
+run first gives it a short sample through that parameter. A sampler is not measured with
+a real library loaded, so its memory figure is not that of a real one: Sfizz's record holds its default sine, 9.5 MB,
+where a real SFZ takes 175 to 210 MB.
 
 ### 6. Real-time safety
 
@@ -223,14 +223,12 @@ kernel kills something, maybe the console.
 A CLAP host may deactivate a plugin and activate it again at a different sample rate; the CLAP specification
 allows it, and a desk that changes rate does it.
 
-**Today (devel)**: `clap-qualify` makes a **new instance for every rate** (`instance_for_rate` in
-`native/clap-qualify.c`), so reactivating one instance at another rate is **not tested**. **Not built yet**:
-plugin-qualify PR 2 on the development fork runs one instance through every rate, a rate change being deactivate
-then activate, and a crash there ends the run with its signal.
+`clap-qualify` takes **one instance through every rate**, a rate change being deactivate then activate. A crash there
+ends the run with its signal, and the plugin is unsuitable (`probe.crashed`).
 
-**Real example.** LSP plugins 1.2.26 (`sc_mb_dyna_processor_stereo`, x86_64, block 512): under the per-spec prober
-it dies with `SIGSEGV` 3 runs out of 3 when reactivated from 192000 to 44100 and from 96000 to 48000; under the
-devel prober it passed 12 out of 12, the crash hidden. LSP 1.2.37 passes 12 out of 12 under both
+**Real example.** LSP plugins 1.2.26 (`sc_mb_dyna_processor_stereo`, x86_64, block 512): under this prober
+it dies with `SIGSEGV` 3 runs out of 3 when reactivated from 192000 to 44100 and from 96000 to 48000; an
+earlier prober, which made a new instance per rate, passed it 12 out of 12 and hid the crash. LSP 1.2.37 passes 12 out of 12 under both
 (lsp-plugins/lsp-plugins#688).
 
 LV2 has no such step: an LV2 plugin receives its sample rate when it is instantiated, so a rate change is always a
@@ -296,8 +294,12 @@ step that crashed** (for example reactivation from 192000 to 44100), the signal 
 never `unknown`; `unknown` is only for runs that could not be measured at all (the environment, a timeout before
 any step).
 
-**Not built yet.** Today the judge (`failedOutcome` and `judgeProbeOutput` in `src/probe-judge.ts`) rates a
-run that ended `probe.crashed` as `unknown`, deciding `probe.crashed`. What exists today:
+**Built: the verdict.** The judge (`judgeProbeOutput` in `src/probe-judge.ts`, the crash read by
+`src/probe-crash.ts`) rates a run that ended `probe.crashed` `unsuitable`, measured, deciding `probe.crashed`, its
+reason in the stability dimension naming the step and the signal of the child's end and the first cell that
+crashed; the pin is `refused`, the sync's outcome `crashed`, and the exit code 1 (measured, not qualified). Not
+built yet: the step the prober names before it dies and the reproducer line (lane/crash-is-unsuitable, !5). What
+exists besides:
 
 - the record keeps the step, the rate and block size and the signal of every child that did not end well
   (`probe.ends`), and the prober's stderr beside the record when `--out` is given;

@@ -14,7 +14,8 @@
  * What a run leaves: the state file (what was qualified, from which bytes, and how it ended), the qualification
  * records in the qualification store (put through `plugin-qualification-db-write`; no record is a file) and the descriptors in
  * their directory. plugin-hostd reads every pin and verdict from the store (its spec of 2026-11-28, pins from the store):
- * the sync writes no pin file and sends the daemon nothing. What a gone plugin left in the records and the descriptors is removed.
+ * the sync writes no pin file and sends the daemon nothing. What a gone plugin left in the records and the descriptors is
+ * removed; the record of a plugin's earlier bytes only once the store holds one measured on its new ones.
  */
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -59,7 +60,7 @@ import { writeFileWhole } from "./whole-file.js";
 import { withContractPathHelp } from "./qualification-domain.js";
 import { type ReasonText, TEXT_CODE, type TextRef } from "./text-codes.js";
 import { probeOutcome } from "./probe-domain.js";
-import { clapAddress, clapAddressOf, clapAddressParts, clapKey } from "./hosting-suitability.js";
+import { clapAddress, clapAddressOf, clapAddressParts, clapKey, pluginIdOf } from "./hosting-suitability.js";
 
 // --- the settings -----------------------------------------------------------------------------------------------------
 
@@ -961,14 +962,19 @@ export function refreshPins(ctx: SyncContext, state: SyncState): { state: SyncSt
   return out;
 }
 
-/** A judged run's outcome for the host: qualified, refused, or why it was not measured. */
+/**
+ * A judged run's outcome for the host: qualified, refused, or why it was not measured.
+ * PRE: none (a judgment with no verdict for the host is `unmeasured`, not refused).
+ * POST: the host's verdict read by {@link outcomeOfVerdict}, the one mapping, with its deciding code; `unmeasured` with
+ * SYNC_CODE.notMeasured when the judgment holds no verdict for the host.
+ */
 function outcomeOf(judgment: Judgment, host: string): { outcome: SyncOutcome; code?: string } {
   const v = judgment.hosts.find((h) => h.verdict.host === host)?.verdict;
-  if (v === undefined) return { outcome: "unmeasured", code: SYNC_CODE.notMeasured };
-  const code = v.deciding;
-  if (!v.measured) return { outcome: code === probeOutcome("probeCrashed") ? "crashed" : code === probeOutcome("probeTimeout") ? "hung" : "unmeasured", ...(code === undefined ? {} : { code }) };
-  if (v.rating === "suitable" || v.rating === "conditional") return { outcome: "qualified", ...(code === undefined ? {} : { code }) };
-  return { outcome: v.rating === "unsuitable" ? "refused" : "unmeasured", ...(code === undefined ? {} : { code }) };
+  // the one mapping, the stored record's too (distributed-records.ts)
+  const out: { outcome: SyncOutcome; code?: string } = v === undefined ? { outcome: "unmeasured", code: SYNC_CODE.notMeasured }
+    : { outcome: outcomeOfVerdict(v), ...(v.deciding === undefined ? {} : { code: v.deciding }) };
+  ensure(v !== undefined || out.code === SYNC_CODE.notMeasured, "outcomeOf: a host with no verdict is not measured");
+  return out;
 }
 
 /** The directories the sync scanned, as the plugin-hostd a step starts reads them: with neither variable set it searches
@@ -1583,39 +1589,73 @@ function idAndHash(stem: string): string | undefined {
 }
 
 /**
- * What a plugin the sync no longer finds, or finds as other bytes, leaves behind: its record in the scope's user layer and
- * its descriptor. A record is stale when the state before holds its key and the state after does not, or when its `uri`
- * is a kept plugin's and its `sha256` is not one the state after keeps (the other bytes of a kept plugin, whether or not
- * any state ever named it, #198). A stale record is removed by `delete`; a record another plugin of the state still names
- * (two copies of one binary) is kept, and the base is never touched. A descriptor `<id>@<version>-<first 12 digits of the
- * key>.json` is dropped by its id and those 12 digits, unless that id and hash is still kept. Returns the shadow keys
- * removed and the descriptor files removed, to log.
+ * The id the store keeps a plugin of the state under: its record's, else the one its uri holds.
+ * PRE: the plugin has a uri (TypeError). POST: undefined for the address of a `.clap` alone, whose plugins no scan listed;
+ * else an id that is not empty (checked).
  */
-export function pruneStale(settings: Pick<SyncSettings, "descriptorDir">, store: QualificationStore, before: SyncState, after: SyncState): string[] {
-  const keysOf = (state: SyncState): Map<string, ShadowKey> =>
-    new Map(Object.values(state.entries).flatMap((e) => e.plugins.flatMap((p) => (p.record === undefined ? [] : [[keyId(p.record), p.record] as const]))));
-  const kept = keysOf(after);
-  const stale = new Set([...keysOf(before).keys()].filter((id) => !kept.has(id)));
-  const keptUris = new Set([...kept.values()].map((k) => `${k.format}\0${k.uri}`));
-  const keptHashes = new Set([...kept.values()].map((k) => `${k.format}\0${k.uri}\0${k.sha256}`));
-  const idHash = (k: ShadowKey): string => `${safeName(k.uri)}\0${k.sha256.slice(0, 12)}`;
-  const keptIdHash = new Set([...kept.values()].map(idHash));
-  const removed: string[] = [];
-  const dropped = new Set<string>();
+function storedId(format: SyncEntry["format"], p: SyncPlugin): string | undefined {
+  if (typeof p.uri !== "string" || p.uri === "") throw new TypeError("storedId: a plugin of the state has a uri");
+  const address = format === "clap" ? clapAddressParts(p.uri) : undefined;
+  const id = p.record?.uri ?? (address === undefined ? pluginIdOf(p.uri) : address.id);
+  ensure(id !== "", "storedId: a plugin's id is not empty");
+  return id;
+}
+
+/**
+ * Removes what plugins left behind: records of the scope's user layer, and descriptors. A qualification is measured data: it
+ * stays until a rerun replaces it.
+ * - A plugin that is still there: a record of its earlier bytes goes only when the store, asked now, holds a record with
+ *   figures of the bytes of every installed copy, for the same tier and host class. A run that brought none (no scanner, no
+ *   JACK server, an engine that played, a crash, no memory, no time, a writer that refused) leaves the old one, which every
+ *   reader knows for a record of other bytes. A `.clap` no scan could list holds the plugins it held in the state before.
+ * - A plugin that is gone, named by the state before and not by the state after: its records of this host class go, whichever
+ *   the tier. One of another class (`judge --host-class`, a store shared with or copied from another machine) stays: this
+ *   machine's directories say nothing about that one, and no run here could make it again. (The records of a `.clap`
+ *   uninstalled after a scan that could not list it stay too: no state names its plugins any more.)
+ * - Any other record is not the sync's and stays; so do the base, and the record a kept one was carried over from.
+ * A descriptor `<id>@<version>-<first 12 digits of the binary's hash>.json`, found by its id and those digits, goes when these
+ * bytes are not installed any more: it is read off the file, and written again when that file comes back.
+ *
+ * PRE: the run's host class, and two states of entries, each with its plugins (TypeError).
+ * POST: the keys and the descriptor files removed, to log. A record goes only when the store has said that it holds the one
+ * that replaces it, or with its plugin, and then only one of the run's host class (checked before the first is removed).
+ */
+export function pruneStale(settings: Pick<SyncSettings, "descriptorDir" | "hostClass">, store: QualificationStore, before: SyncState, after: SyncState): string[] {
+  if (typeof settings.hostClass !== "string" || settings.hostClass === "") throw new TypeError("pruneStale: the run's host class is given");
+  if (![before, after].every((s) => Object.values(s.entries).every((e) => Array.isArray(e.plugins)))) throw new TypeError("pruneStale: two states of entries, each with its plugins, are given");
+  const nameOf = (format: string, uri: string): string => `${format}\0${uri}`;
+  const idHash = (uri: string, sha256: string): string => `${safeName(uri)}\0${sha256.slice(0, 12)}`;
+  const idsOf = (e: SyncEntry | undefined): string[] => (e === undefined ? [] : e.plugins.flatMap((p) => storedId(e.format, p) ?? []));
+  const known = new Set(Object.values(before.entries).flatMap((e) => idsOf(e).map((uri) => nameOf(e.format, uri))));
+  // every installed copy of a plugin, with the record the state names for it: none when no run brought one
+  const installed = Object.entries(after.entries).flatMap(([at, e]) => e.plugins.flatMap((p) => {
+    const id = storedId(e.format, p);
+    return (id === undefined ? idsOf(before.entries[at]) : [id]).map((uri) => ({ name: nameOf(e.format, uri), uri, record: p.record, files: e.files }));
+  }));
+  const kept = new Set(installed.flatMap((c) => c.record ?? []).map(keyId));
   const userRecords = store.userRecords();
   const keptRecords = userRecords.filter((r) => kept.has(keyId(shadowKeyOf(r))));
   // a plugin carried over from `file/1` to `elf-load/1` keeps its old row (store spec 3.8: migrate, keep old): the record it was
   // carried over from is not "other bytes" of it, in the run that carried it and in every later one
   const carriedAway = (r: StoredRecord): boolean => keptRecords.some((k) => k.format === r.format && k.uri === r.uri && k.offer === r.offer && k.host_class === r.host_class && migratedFrom(r.record, k.record));
-  for (const r of userRecords) {
-    const key = shadowKeyOf(r);
-    const id = keyId(key);
-    if (kept.has(id)) continue;
-    const otherBytes = keptUris.has(`${key.format}\0${key.uri}`) && !keptHashes.has(`${key.format}\0${key.uri}\0${key.sha256}`);
-    if (!stale.has(id) && !otherBytes) continue;
-    if (carriedAway(r)) continue;
+  // asked of the store, not of the list this run keeps of its own puts: a writer can end well and hold nothing
+  const replaced = new Set<string>();
+  const holdsNew = (old: ShadowKey, now: ShadowKey | undefined): boolean => {
+    if (now === undefined || now.sha256 === old.sha256) return false;
+    // a run that did not finish, or that the plugin crashed, left a record with no figures: it replaces nothing
+    const held = store.recordsOf({ ...old, sha256: now.sha256, layer: "user" }).some((r) => r.record.verdicts.some((v) => v.measured && outcomeOfVerdict(v) !== "crashed"));
+    if (held) replaced.add(keyId(old));
+    return held;
+  };
+  const copiesOf = (k: ShadowKey) => installed.filter((c) => c.name === nameOf(k.format, k.uri));
+  const gone = userRecords.filter((r) => !kept.has(keyId(shadowKeyOf(r))) && !carriedAway(r)).map(shadowKeyOf).filter((key) => {
+    const copies = copiesOf(key);
+    return copies.length === 0 ? key.hostClass === settings.hostClass && known.has(nameOf(key.format, key.uri)) : copies.every((c) => holdsNew(key, c.record));
+  });
+  ensure(gone.every((k) => replaced.has(keyId(k)) || (copiesOf(k).length === 0 && k.hostClass === settings.hostClass)), "pruneStale: a record goes only when the store holds the one that replaces it, or with its plugin and then only one of the run's host class");
+  const removed: string[] = [];
+  for (const key of gone) {
     store.delete(key);
-    dropped.add(idHash(key));
     removed.push(keyLabel(key));
   }
   let descriptors: string[] = [];
@@ -1624,12 +1664,14 @@ export function pruneStale(settings: Pick<SyncSettings, "descriptorDir">, store:
   } catch {
     // no directory, no descriptor
   }
-  // a descriptor of a stale key's id and hash, though its version suffix is the plugin's own and not the record's
-  const staleIdHash = new Set([...stale].map((id) => idHash(keyOfId(id))).concat([...dropped]));
+  // a descriptor of a key's id and hash, though its version suffix is the plugin's own and not the record's
+  const named = Object.values(before.entries).flatMap((e) => e.plugins.flatMap((p) => p.record ?? []));
+  const staleIdHash = new Set([...named, ...gone].map((k) => idHash(k.uri, k.sha256)));
+  const installedIdHash = new Set(installed.flatMap((c) => [...(c.record === undefined ? [] : [c.record]), ...c.files].map((b) => idHash(c.uri, b.sha256))));
   for (const f of descriptors) {
     if (!f.endsWith(".json")) continue;
     const key = idAndHash(f.slice(0, -".json".length));
-    if (key !== undefined && staleIdHash.has(key) && !keptIdHash.has(key)) {
+    if (key !== undefined && staleIdHash.has(key) && !installedIdHash.has(key)) {
       try {
         unlinkSync(join(settings.descriptorDir, f));
         removed.push(join(settings.descriptorDir, f));
@@ -1641,11 +1683,6 @@ export function pruneStale(settings: Pick<SyncSettings, "descriptorDir">, store:
   return removed;
 }
 
-/** A key from its map form. */
-const keyOfId = (id: string): ShadowKey => {
-  const [sha256, format, uri, offer, hostClass] = id.split("\0");
-  return { sha256: sha256!, format: format!, uri: uri!, offer: offer!, hostClass: hostClass! };
-};
 const safeName = descriptorNamePart;
 
 // --- waiting for quiet ------------------------------------------------------------------------------------------------
@@ -2270,8 +2307,8 @@ async function runLocked(settings: SyncSettings, options: SyncRunOptions): Promi
       const stored = storeJudgedLayers(state, { machineClass: settings.hostClass, system: options.store.system, lv2Path: settings.lv2Dirs.join(":"), stampFile: `${settings.stateFile}.stored`, env: ctx.env, records: ctx.store, ...(options.store.run === undefined ? {} : { run: options.store.run }) });
       for (const line of stored.lines) log(line);
     }
-    // the files of a plugin that is gone, or was replaced by other bytes: only when every directory could be read, so
-    // an unreadable one is never taken for an uninstall
+    // what a plugin that is gone, or was measured again on other bytes, left behind: only when every directory could be
+    // read, so an unreadable one is never taken for an uninstall
     if (unreadable) log("a plugin directory could not be read; no record or descriptor is removed this run");
     else for (const f of pruneStale(settings, ctx.store, stateBefore, state)) log(`${f}: removed, its plugin is gone or changed`);
     for (const [why, n] of byMachine) if (n > 1) log(`${String(n)} plugins unmeasured by the machine (${why}); each is named above`);

@@ -22,12 +22,13 @@ function exported(stem: string, hostClass = "x86-64"): StoredRecord {
 }
 
 describe("QualificationStore writes through plugin-qualification-db-write", () => {
-  it("put: one record on standard input, the scope and the shadow key as flags", () => {
+  it("put: one record on standard input, the scope and the shadow key as flags, and the run's depth and load", () => {
     const fake = fakeStore();
     const store = new QualificationStore("user", { run: fake.run });
     const r = exported(LV2_CLEAN);
     store.put(shadowKeyOf(r), r.record);
-    expect(fake.calls).toEqual([`write put --scope user --offer ${r.offer} --host-class x86-64`]);
+    // the prequalifier's run: the full depth (QUALIFICATION_DEPTHS), off the audio's way (the store spec, section 3.11)
+    expect(fake.calls).toEqual([`write put --scope user --offer ${r.offer} --host-class x86-64 --depth full --under-load 0`]);
     expect(fake.user().map((u) => u.record.plugin.id)).toEqual([r.uri]);
   });
 

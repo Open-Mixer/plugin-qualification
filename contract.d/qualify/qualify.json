@@ -5,7 +5,7 @@
   "info": {
     "title": "plugin-qualify's own codes",
     "version": "0.1.0",
-    "x-owner": "plugin-qualify",
+    "x-owner": "plugin-qualification",
     "x-stability": "experimental"
   },
   "components": {
@@ -424,17 +424,6 @@
             "x-text": "plugin-hostd --pin-files printed no root or no file",
             "x-args": [],
             "x-name": "pinHostdNoRootOrFile"
-          },
-          {
-            "const": "qualify.pin.hostd-no-binary",
-            "title": "pinHostdNoBinary",
-            "description": "plugin-hostd --pin-files named a list that holds no entry of the plugin's binary, so it is no pin of that plugin (plugin-qualification#274)",
-            "x-code": 118,
-            "x-text": "plugin-hostd --pin-files named no {binary}: a list without the plugin's binary is no pin of it",
-            "x-args": [
-              "binary"
-            ],
-            "x-name": "pinHostdNoBinary"
           },
           {
             "const": "qualify.pin.file-unreadable",
@@ -1153,6 +1142,17 @@
             "x-text": "--layer must be user or base",
             "x-args": [],
             "x-name": "judgedLayerOneOf"
+          },
+          {
+            "const": "qualify.pin.hostd-no-binary",
+            "title": "pinHostdNoBinary",
+            "description": "plugin-hostd --pin-files named a list that holds no entry of the plugin's binary, so it is no pin of that plugin (plugin-qualification#274)",
+            "x-code": 118,
+            "x-text": "plugin-hostd --pin-files named no {binary}: a list without the plugin's binary is no pin of it",
+            "x-args": [
+              "binary"
+            ],
+            "x-name": "pinHostdNoBinary"
           }
         ]
       },
@@ -1164,8 +1164,8 @@
           {
             "const": "measured-under-load",
             "title": "measuredUnderLoad",
-            "description": "the engine played while the plugin was measured: its verdicts stand, its cost and latency figures are not a quiet machine's",
-            "x-name": "measuredUnderLoad"
+            "x-code": 0,
+            "description": "the engine played while the plugin was measured: its verdicts stand, its cost and latency figures are not a quiet machine's"
           }
         ]
       }

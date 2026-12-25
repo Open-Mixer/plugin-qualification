@@ -27,16 +27,16 @@ const BUILD = join(NATIVE, "build");
 const MEASURE = join(BUILD, "lv2_measure");
 const BUNDLES = join(BUILD, "fixtures", "lv2");
 const BUILT = [MEASURE, join(BUNDLES, "host-faithfulness.lv2", "host-faithfulness.so")].every((p) => existsSync(p));
-/** The directory holding omx-contract's headers (its include root): the installed omx-contract-devel's, else the one `make -C native deps` fetched. */
-function contractInclude(): string {
-  const pc = spawnSync("pkg-config", ["--variable=includedir", "omx-contract"], { encoding: "utf8" });
+/** The directory holding omx-dsp's headers (its include root): the installed omx-dsp-devel's, else the one `make -C native deps` fetched. */
+function dspInclude(): string {
+  const pc = spawnSync("pkg-config", ["--variable=includedir", "omx-dsp"], { encoding: "utf8" });
   const installed = pc.status === 0 ? pc.stdout.trim() : "";
-  return installed !== "" ? installed : join(NATIVE, "deps", "omx-contract", "include");
+  return installed !== "" ? installed : join(NATIVE, "deps", "omx-dsp", "include");
 }
-/** The rates the measurer probes, as omx-contract's limits header declares them. Empty until the build exists to be tested. */
+/** The rates the measurer probes, as omx-dsp's definitions header declares them. Empty until the build exists to be tested. */
 const DECLARED_RATES = !BUILT
   ? []
-  : (/OMX_DECLARED_RATES\[[^\]]*\] = \{([^}]*)\}/.exec(readFileSync(join(contractInclude(), "omx-contract", "numbers.h"), "utf8"))?.[1] ?? "")
+  : (/OMX_DECLARED_RATES\[[^\]]*\] = \{([^}]*)\}/.exec(readFileSync(join(dspInclude(), "omx-dsp", "definitions.h"), "utf8"))?.[1] ?? "")
       .split(",")
       .map((r) => String(Number.parseFloat(r)));
 const URN = (n: string): string => `urn:plugin-qualify:fixture:${n}`;

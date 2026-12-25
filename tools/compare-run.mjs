@@ -8,6 +8,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, statfsSync } from "node:fs";
 import { cpus, tmpdir } from "node:os";
 import { join } from "node:path";
+import { HOST_LISTEN_MS } from "../dist/host-listen.js";
 import { clapAddress, clapKeyId } from "../dist/hosting-suitability.js";
 import { fileURLToPath } from "node:url";
 
@@ -231,7 +232,14 @@ export async function compareSummaryMain(argv) {
   return 0;
 }
 
+/**
+ * `plugin-qualify compare`: every named plugin under every host, on a JACK server of its own unless one is named.
+ * PRE: `argv` is a list of words, what follows `compare` on the command line; one that is none throws a TypeError.
+ * POST: the exit status: 0 the comparison ran (or the help was printed), 1 a `--publish` run lacks a reference host and
+ * nothing ran, 2 the words are refused or nothing could be compared. The JACK server it started and its work directory are gone.
+ */
 export async function compareMain(argv) {
+  if (!Array.isArray(argv) || argv.some((w) => typeof w !== "string")) throw new TypeError("compareMain: argv is a list of words");
   if (argv[0] === "summary") return compareSummaryMain(argv.slice(1));
   const parsed = parseCompareArgs(argv);
   if (!parsed.ok) {
@@ -295,8 +303,8 @@ export async function compareMain(argv) {
   const conditions = { rate: a.rate, quantum: a.quantum, cycles: a.cycles, soakS: a.soakS, windowMs: a.windowMs, timeoutMs: a.timeoutMs, jack: `jackd ${jackVersion} ${a.server === undefined ? "dummy driver, private server" : `server ${a.server}`}`, realtime: realtimeGrant() };
   if (a.out !== undefined) mkdirSync(a.out, { recursive: true });
   const work = mkdtempSync(join(tmpdir(), "plugin-qualify-compare-"));
-  // a host step at most timeoutMs, cycles add and remove each, the run, two windows and the soak; then a margin
-  const budget = a.timeoutMs * (2 * a.cycles + 8) + a.soakS * 1000 + 2 * a.windowMs + 15000;
+  // a host step at most timeoutMs, cycles add and remove each, the run, two windows and the soak; then the start and a margin
+  const budget = a.timeoutMs * (2 * a.cycles + 8) + a.soakS * 1000 + 2 * a.windowMs + HOST_LISTEN_MS + 15000;
   const records = [];
   try {
     for (const [i, t] of targets.entries()) {

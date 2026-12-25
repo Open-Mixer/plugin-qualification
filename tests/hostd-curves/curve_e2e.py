@@ -11,7 +11,7 @@
 #
 #   OMX_CLAP_HOST (/usr/bin/omx-clap-host), CURVE_REPLY (the oracle built by `make test-hostd-curves`), OMX_PLUGINS_CLAP_DIR,
 #   OMX_PLUGINS_DECLARATIONS, CURVE_RATE (the oracle's rate, the graph's 48000), PLUGIN_HOSTD (hostd.py)
-import os, signal, subprocess, sys, time
+import os, re, signal, subprocess, sys, time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from hostd import Daemon, Fail, check, resp, run_tests, wait_for
@@ -46,8 +46,21 @@ def daemon(**kw):
 OMX_CLAP_DIR = os.environ.get("OMX_PLUGINS_CLAP_DIR", "/usr/lib/clap")
 CURVE_REPLY = os.environ["CURVE_REPLY"]
 CURVE_RATE = os.environ.get("CURVE_RATE", "48000")
-EQ8_SHAPES = "bell|lowshelf|highshelf|notch|allpass1|allpass2"
-EQ_SHAPE_OF = EQ8_SHAPES.split("|")
+# the shape each value of omx-eq8's and omx-eq32's band type selects, by its place in omx-dsp's CURVE_SHAPES: peaking, the
+# two shelves, notch, the two allpasses
+EQ_SHAPES = [1, 2, 3, 6, 8, 9]
+GRAMMAR = os.environ.get("PLUGIN_HOSTD_GRAMMAR", "/usr/share/plugin-hostd-protocol/plugin-hostd-protocol.abnf")
+
+
+def curve_shape_words():
+    """the words a curve_bind line spells the shapes with, from the installed protocol's grammar and never typed here: the
+    oracle is built from another package (omx-dsp), whose words change in a release of its own.
+    pre: GRAMMAR is installed; post: the alternatives of its curve-shape rule, in CURVE_SHAPES' order, or Fail"""
+    with open(GRAMMAR) as f:
+        rule = re.search(r"^curve-shape +=((?:.*\n)(?:[ \t]+.*\n)*)", f.read(), re.M)
+    words = re.findall(r'"([^"]+)"', rule.group(1)) if rule else []
+    check(len(words) > max(EQ_SHAPES), "%s declares the shapes in curve-shape: %r" % (GRAMMAR, words))
+    return words
 
 
 def omx_uri(name, ident):
@@ -75,9 +88,8 @@ def curve_oracle(kind, family, points, terms, values):
         shape = ""
         if shapes and role.startswith("band_type"):
             k = int(round(float(v)))
-            shape = "@" + (shapes.split("|")[k] if 0 <= k < len(shapes.split("|")) else "-")
-        elif shapes:
-            shape = "@" + shapes
+            check(0 <= k < len(EQ_SHAPES), "%s is a band type the test knows: %s" % (sym, v))
+            shape = "@%d" % EQ_SHAPES[k]
         words.append("%s=%s%s%s" % (role, v, ":" + unit if unit else "", shape))
     out = subprocess.run([CURVE_REPLY, kind, family, CURVE_RATE, str(points)] + words, capture_output=True, text=True,
                          timeout=10)
@@ -109,6 +121,8 @@ def omx_eq_and_omx_comp_curves_are_omx_curve_points_over_their_values_and_surviv
         # descends from skipped itself)
         check(os.path.exists(os.path.join(OMX_CLAP_DIR, n + ".clap")), "%s.clap is not installed (omx-plugins-clap)" % n)
     d = daemon()
+    shape_words = curve_shape_words()
+    eq_shapes = "|".join(shape_words[k] for k in EQ_SHAPES)
     comp_id, eq8_id, eq32_id = clap_ids("omx-comp"), clap_ids("omx-eq8"), clap_ids("omx-eq32")
     try:
         d.expect("add %s 0" % omx_uri("omx-comp", "comp"), "resp 0")
@@ -121,7 +135,7 @@ def omx_eq_and_omx_comp_curves_are_omx_curve_points_over_their_values_and_surviv
         d.expect(bind_line(0, 0, "transfer_curve", "dynamics", comp), "resp 0")
         eq8 = []
         for b in range(1, 9):
-            eq8 += [("band_type.%d" % (b - 1), eq8_id["b%d_type" % b], "", EQ8_SHAPES), ("band_freq.%d" % (b - 1), eq8_id["b%d_freq" % b], "Hz", ""),
+            eq8 += [("band_type.%d" % (b - 1), eq8_id["b%d_type" % b], "", eq_shapes), ("band_freq.%d" % (b - 1), eq8_id["b%d_freq" % b], "Hz", ""),
                     ("band_gain.%d" % (b - 1), eq8_id["b%d_gain" % b], "dB", ""), ("band_q.%d" % (b - 1), eq8_id["b%d_q" % b], "", ""),
                     ("band_on.%d" % (b - 1), eq8_id["b%d_on" % b], "", "")]
         for b, (ty, g, q) in enumerate([(1, 4.5, 0.75), (0, -6.0, 2.0), (0, 3.0, 1.5), (3, 0.0, 8.0), (0, 1.25, 1.0),
@@ -131,7 +145,7 @@ def omx_eq_and_omx_comp_curves_are_omx_curve_points_over_their_values_and_surviv
         d.expect(bind_line(1, 0, "eq_response", "eq", eq8), "resp 0")
         eq32 = []
         for b in range(1, 33):
-            eq32 += [("band_type.%d" % (b - 1), eq32_id["b%d_type" % b], "", EQ8_SHAPES), ("band_freq.%d" % (b - 1), eq32_id["b%d_freq" % b], "Hz", ""),
+            eq32 += [("band_type.%d" % (b - 1), eq32_id["b%d_type" % b], "", eq_shapes), ("band_freq.%d" % (b - 1), eq32_id["b%d_freq" % b], "Hz", ""),
                      ("band_gain.%d" % (b - 1), eq32_id["b%d_gain" % b], "dB", ""), ("band_q.%d" % (b - 1), eq32_id["b%d_q" % b], "", ""),
                      ("band_on.%d" % (b - 1), eq32_id["b%d_on" % b], "", "")]
             d.expect("param_set 2 %s %s" % (eq32_id["b%d_gain" % b], ((b * 5) % 25 - 12) / 2), "resp 0")

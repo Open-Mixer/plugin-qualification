@@ -27,11 +27,10 @@ import {
   CLAP_SCAN_TIMEOUT_S,
   CLAP_SCAN_TOOL_DEFAULT,
   CLAP_SCAN_TOOL_ENV,
-  CLAP_SYSTEM_DIR,
   CLAP_SYSTEM_DIR_ENV,
-  CLAP_USER_DIR,
 } from "./qualify-declarations.js";
 import { ensure } from "./contract-check.js";
+import { declaredSearchPath, inHome } from "./search-paths-domain.js";
 
 /** The scanner's own name in its document — anything else is not its output. */
 const SCANNER_NAME = "omx-clap-scan";
@@ -458,11 +457,21 @@ export function clapLoader(options: ClapLoaderOptions = {}): PluginLoader {
 
 /**
  * The directories `--all` walks, in order and once each: every non-empty entry of `CLAP_PATH`, then
- * `~/.clap`, then `/usr/lib/clap` (or the directory `OMX_CLAP_SYSTEM_DIR` names).
+ * the declared default list (domain search-paths; `OMX_CLAP_SYSTEM_DIR` names the one directory its system folders are read in).
+ * PRE: `home` is an absolute directory.
+ * POST: absolute directories, each once, CLAP_PATH's first; a domain that cannot be read throws its SearchPathsDomainError.
  */
 export function clapSearchPath(env: Readonly<Record<string, string | undefined>>, home: string): string[] {
+  if (!home.startsWith("/")) throw new TypeError(`clapSearchPath: home ${home} is not absolute`);
   const named = (env[CLAP_PATH_ENV] ?? "").split(":").filter((d) => d !== "");
-  return [...new Set([...named, join(home, CLAP_USER_DIR), env[CLAP_SYSTEM_DIR_ENV] || CLAP_SYSTEM_DIR].map((d) => resolve(d)))];
+  // the declared list (domain search-paths); a package root or a test names the system folders' place instead, and the
+  // user's ~ folders stay
+  const system = env[CLAP_SYSTEM_DIR_ENV] || undefined;
+  const declared = declaredSearchPath("clap");
+  const list = system === undefined ? declared.map((d) => inHome(d, home)) : [...declared.filter((d) => d.startsWith("~")).map((d) => inHome(d, home)), system];
+  const out = [...new Set([...named, ...list].map((d) => resolve(d)))];
+  ensure(out.every((d) => d.startsWith("/")), "clapSearchPath: every directory absolute");
+  return out;
 }
 
 export interface ClapDiscoverOptions extends ClapLoaderOptions {

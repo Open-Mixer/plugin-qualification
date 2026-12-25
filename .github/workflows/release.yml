@@ -272,7 +272,7 @@ jobs:
             done
             return 1
           }
-          # the qualification domain is this build's plugin-qualification-contract, installed with the main package; the rest
+          # the package's own domains are this build's plugin-qualification-contract, installed with the main package; the rest
           # of what it requires dnf takes from the channel
           dnf_retry ./pkgs/plugin-qualification-contract-[0-9]*.noarch.rpm ./pkgs/plugin-qualification-[0-9]*."$ARCH".rpm
           # the store's commands come with the package; the store's base comes with the records package, which the sync
@@ -312,7 +312,7 @@ jobs:
         if: matrix.cell.suite && steps.pkgs.outcome == 'success'
         run: |
           set -euo pipefail
-          # the qualification domain is this build's plugin-qualification-contract, installed with the main package; the rest
+          # the package's own domains are this build's plugin-qualification-contract, installed with the main package; the rest
           # of what it depends on apt takes from the channel
           apt-get install -y ./pkgs/"$SUITE"/plugin-qualification-contract_*.deb ./pkgs/"$SUITE"/plugin-qualification_*.deb
           # the store's commands come with the package; the store's base comes with the records package, which the sync

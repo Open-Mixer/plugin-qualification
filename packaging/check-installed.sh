@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 Pau Aliagas <linuxnow@gmail.com>
 #
-# Check an installed plugin-qualify package qualifies CLAP and LV2 plugins with nothing set: the
+# Check an installed plugin-qualification package qualifies CLAP and LV2 plugins with nothing set: the
 # prober, the measurer and the interposer are the package's own, found where it installed them, and
 # the scanner is the one its omx-clap-host dependency pulled in.
 #
@@ -47,7 +47,7 @@ grep -Eq '^urn:clap:\S+ +conditional +hosting\.rt-safety\.violations-in-run ' "$
 [ "$(grep -c '^pin_set .* verdict=isolated$' "$out/unsafe.pins")" -eq 1 ] || fail "the pin of $unsafe does not say verdict=isolated: $(cat "$out/unsafe.pins")"
 
 # the pin a console hands plugin-hostd: the installed prober prints it beside the measurement
-tool=$( (dpkg -L plugin-qualify 2>/dev/null || rpm -ql plugin-qualify) | grep '/clap-qualify$' || true)
+tool=$( (dpkg -L plugin-qualification 2>/dev/null || rpm -ql plugin-qualification) | grep '/clap-qualify$' || true)
 dir=$(dirname "${tool:-/nowhere/clap-qualify}")
 [ -x "$dir/clap-qualify" ] || fail "the package installs no clap-qualify"
 bare LD_PRELOAD="$dir/rt_interpose.so" "$dir/clap-qualify" --rates 48000 --blocks 8 "$safe" > "$out/line.json"
@@ -59,7 +59,7 @@ echo "check-installed: $dir qualifies CLAP plugins with no setting"
 [ -x "$dir/lv2_measure" ] || fail "the package installs no lv2_measure"
 mkdir -p "$HOME/.lv2"
 cp -r "$lv2/rt-safe.lv2" "$lv2/rt-unsafe.lv2" "$HOME/.lv2/"
-measure=$( (dpkg -L plugin-qualify 2>/dev/null || rpm -ql plugin-qualify) | grep '/tools/lv2-measure\.mjs$' || true)
+measure=$( (dpkg -L plugin-qualification 2>/dev/null || rpm -ql plugin-qualification) | grep '/tools/lv2-measure\.mjs$' || true)
 [ -n "$measure" ] || fail "the package installs no lv2-measure.mjs"
 (cd "$out" && bare node "$measure" --rates 48000 --dimensions stability,rtSafety,features \
   --plugins urn:plugin-qualify:fixture:lv2-rt-safe,urn:plugin-qualify:fixture:lv2-rt-unsafe --out "$out/lv2.json" --run) ||
@@ -182,9 +182,9 @@ spool=$(command -v plugin-qualify-spool || true)
 [ "$(stat -c %a "$(readlink -f "$spool")")" = 755 ] || fail "plugin-qualify-spool's target is mode $(stat -c %a "$(readlink -f "$spool")"), not 755"
 # (a container's dnf installs no documentation, tsflags=nodocs: the page is then in the package's list, not on the disk)
 man -w plugin-qualify-spool >/dev/null 2>&1 || [ -e /usr/share/man/man1/plugin-qualify-spool.1.gz ] || [ -e /usr/share/man/man1/plugin-qualify-spool.1 ] ||
-  { rpm -ql plugin-qualify 2>/dev/null | grep -q '/man1/plugin-qualify-spool\.1'; } ||
+  { rpm -ql plugin-qualification 2>/dev/null | grep -q '/man1/plugin-qualify-spool\.1'; } ||
   fail "the package installs no plugin-qualify-spool(1)"
-unit=$( (dpkg -L plugin-qualify 2>/dev/null || rpm -ql plugin-qualify) | grep '/systemd/user/plugin-qualify-spool\.service$' || true)
+unit=$( (dpkg -L plugin-qualification 2>/dev/null || rpm -ql plugin-qualification) | grep '/systemd/user/plugin-qualify-spool\.service$' || true)
 [ -n "$unit" ] && [ -f "$unit" ] || fail "the package installs no user unit plugin-qualify-spool.service"
 [ "$(stat -c %a "$unit")" = 644 ] || fail "$unit is mode $(stat -c %a "$unit"), not 644"
 grep -qx 'ExecStart=/usr/bin/node /usr/bin/plugin-qualify-spool' "$unit" || fail "$unit does not run /usr/bin/plugin-qualify-spool"

@@ -28,7 +28,7 @@ describe("the run's HOME", () => {
     for (const file of PLUGIN_SPAWNS) {
       const src = readFileSync(join(SRC, file), "utf8");
       // each spawn call, up to the end of its options
-      const calls = [...src.matchAll(/spawnSync\(\s*(tool|prober|process\.execPath|"jalv"|"python3")[\s\S]*?\}\)/g)].map((m) => m[0]);
+      const calls = [...src.matchAll(/spawnSync\(\s*(tool|prober|process\.execPath|step\.command|"jalv"|"python3")[\s\S]*?\}\)/g)].map((m) => m[0]);
       const loading = calls.filter((c) => !c.includes('"python3"') && !c.includes("\"--version\"") && !c.includes("lv2_resolve"));
       expect(loading.length, file).toBeGreaterThan(0);
       for (const c of loading) expect(c, `${file}: ${c.slice(0, 80)}`).toContain("withRunHome(");

@@ -9,6 +9,8 @@
  *  (b) both: the committed codes file is, byte for byte, what the domain renders;
  *  (c) sabotage: a copy of the domain with one word removed, or one sentence changed, renders a codes file that is not the
  *      committed one, and `gen-text-codes --check` run over such a tree fails by naming the file.
+ * And the document itself: this package owns it, and every word of every item carries its place in the order as its x-code
+ * (omx-contract docs/contract-dir.md), so a new word goes at the end.
  */
 import { spawnSync } from "node:child_process";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -23,6 +25,13 @@ import { sourceOf, textOf } from "./text-catalog.js";
 const PKG = join(dirname(fileURLToPath(import.meta.url)), "..");
 const golden = JSON.parse(readFileSync(join(PKG, "fixtures/qualify-codes-golden.json"), "utf8")) as Record<string, { args: string[]; en: string }>;
 const domain = () => JSON.parse(readFileSync(SOURCE, "utf8")) as { components: { schemas: { QUALIFY_CODES: { oneOf: Record<string, unknown>[] } } } };
+/**
+ * The words of a domain document whose x-code is not their place in their item's order, each as `ITEM[place] word`.
+ * PRE: none: a document of another shape has no words.
+ * POST: none: the list is empty when every word stands at its code's place.
+ */
+const outOfPlace = (doc: { components: { schemas: Record<string, { oneOf?: Record<string, unknown>[] }> } }) =>
+  Object.entries(doc.components.schemas).flatMap(([item, s]) => (s.oneOf ?? []).flatMap((w, i) => (w["x-code"] === i ? [] : [`${item}[${String(i)}] ${String(w["const"])}`])));
 const scratch = mkdtempSync(join(tmpdir(), "qualify-domain-"));
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 
@@ -34,6 +43,17 @@ describe("the qualify domain renders plugin-qualify's codes", () => {
       const args = Object.fromEntries(g.args.map((a) => [a, `<${a}>`]));
       expect(textOf({ code, args }), code).toBe(g.en.replace(/\{([^{}]*)\}/g, (_m, n: string) => `<${n}>`));
     }
+  });
+
+  test("the domain is this package's, and every word stands at the place its x-code says", () => {
+    const doc = domain() as unknown as { info: { "x-owner": string } };
+    const name = (JSON.parse(readFileSync(join(PKG, "package.json"), "utf8")) as { name: string }).name;
+    expect(name.split("/").pop()).toBe(doc.info["x-owner"]);
+    expect(outOfPlace(domain())).toEqual([]);
+    const moved = domain();
+    const words = moved.components.schemas.QUALIFY_CODES.oneOf;
+    words.splice(40, 0, ...words.splice(-1));
+    expect(outOfPlace(moved)[0]).toBe("QUALIFY_CODES[40] qualify.pin.hostd-no-binary");
   });
 
   test("(b) the committed codes file is the domain's render, byte for byte", () => {

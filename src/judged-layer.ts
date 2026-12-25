@@ -5,7 +5,7 @@
  * (plugin-db's records design note, FreeMixer/plugin-db#10). The reader never parses a record; it reads the layer this writes, so every field
  * the state function reads is set here, from the record and from what plugin-qualify declares once:
  *
- * - the latency line (`LATENCY_LINE_MS`), written beside each cell's figure (`latencyMs`), so a surface shows the
+ * - the latency line (`latencyLineMs()`, the qualification domain's), written beside each cell's figure (`latencyMs`), so a surface shows the
  *   figure within or over the line and keeps no tier word (openmixer plugin-system design 7.15);
  * - the rules the record was judged by (`judgementRules`), the minor of the plugin-qualify that judged it: a rule
  *   changes only in a minor, so a patch release leaves every record current;
@@ -16,7 +16,8 @@
  * worker). A record whose verdict for that host was not measured has no judged layer: the reader then answers
  * unqualified, with its reason.
  */
-import { judgementRules, latencyMsOf, LATENCY_LINE_MS } from "./judgement-line.js";
+import { ensure } from "./contract-check.js";
+import { judgementRules, latencyLineMs, latencyMsOf } from "./judgement-line.js";
 import { pinVerdictOf, type PinVerdict } from "./pins-file.js";
 import type { ShadowKey } from "./qualification-store.js";
 import { QUALIFICATION_RECORD_SCHEMA, ISOLATED_TIER_HOST, type QualificationRecord } from "./qualification-record.js";
@@ -107,6 +108,9 @@ export function judgedCells(record: QualificationRecord): JudgedCell[] {
 /**
  * The judged layer of a record, or why there is none. The verdict is the isolated tier host's, as the pins file gives
  * it; the host is plugin-hostd at the probe runner's version, which is plugin-hostd's.
+ * PRE: none (a record of another schema, with no verdict of its tier host, unmeasured, with no probe version or no rules
+ * answers the reason there is no layer, never a throw).
+ * POST: a layer's latencyLineMs is the record's own, or the qualification domain's line for a record that carries none.
  */
 export function judgedLayerOf(record: QualificationRecord, input: JudgedLayerInput): JudgedLayer | NoLayer {
   if (record.schema !== QUALIFICATION_RECORD_SCHEMA) return { layer: null, reason: { code: TEXT_CODE.judgedSchemaOther, args: { schema: JSON.stringify(record.schema), expected: QUALIFICATION_RECORD_SCHEMA } } };
@@ -119,6 +123,8 @@ export function judgedLayerOf(record: QualificationRecord, input: JudgedLayerInp
   if (hostVersion === undefined) return { layer: null, reason: { code: TEXT_CODE.judgedNoProbeVersion } };
   const rules = record.rules ?? (input.judgedBy === undefined ? undefined : judgementRules(input.judgedBy));
   if (rules === undefined) return { layer: null, reason: { code: TEXT_CODE.judgedNoRules } };
+  const line = record.latencyLineMs ?? latencyLineMs();
+  ensure(Number.isFinite(line) && line > 0, "judgedLayerOf: the layer's latency line is a finite number of ms above 0");
   return {
     envelope: PLUGIN_DB_ENVELOPE,
     layer: "judged",
@@ -133,7 +139,7 @@ export function judgedLayerOf(record: QualificationRecord, input: JudgedLayerInp
       recordSchema: record.schema,
       cells: judgedCells(record),
       conditions: {},
-      latencyLineMs: record.latencyLineMs ?? LATENCY_LINE_MS,
+      latencyLineMs: line,
     },
   };
 }

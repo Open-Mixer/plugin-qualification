@@ -18,6 +18,8 @@
  */
 import { spawnSync } from "node:child_process";
 
+import { ensure } from "./contract-check.js";
+import { qualificationDomain } from "./qualification-domain.js";
 import { INSTALLED_CONTRACT_DIR } from "./qualification-installed-dir.js";
 import type { QualificationRecord } from "./qualification-record.js";
 import { fileSchemeOf } from "./qualify-declarations.js";
@@ -41,6 +43,8 @@ export interface StoreRunResult {
 export type StoreRun = (tool: StoreTool, args: readonly string[], input?: string, env?: Readonly<Record<string, string | undefined>>) => StoreRunResult;
 
 const COMMAND = { write: "plugin-qualification-db-write", read: "plugin-qualification-db" } as const;
+/** The item of the depth a record was measured at. */
+const DEPTHS = "QUALIFICATION_DEPTHS";
 
 /**
  * The commands check a record's words against a contract directory, OMX_CONTRACT_PATH else the contractdir of
@@ -186,6 +190,19 @@ function lines(text: string, verb: string, is: (v: unknown) => boolean): unknown
     });
 }
 
+/**
+ * The depth of the prequalifier's run, the word QUALIFICATION_DEPTHS titles `full`, read from the qualification domain.
+ * PRE: none (the domain in use is read; one without the item or the word is refused by a throw naming them).
+ * POST: a word of QUALIFICATION_DEPTHS, the one titled `full` (checked).
+ */
+export function prequalifierDepth(): string {
+  const entries = qualificationDomain().entries(DEPTHS);
+  const word = entries.find((e) => e.title === "full")?.word;
+  if (word === undefined) throw new StoreError("word-unknown", `the qualification domain's ${DEPTHS} has no word titled full`);
+  ensure(entries.some((e) => e.word === word), `prequalifierDepth: ${word} is a word of ${DEPTHS}`);
+  return word;
+}
+
 export class QualificationStore {
   private user: StoredRecord[] | undefined;
   private readonly run: StoreRun;
@@ -225,11 +242,20 @@ export class QualificationStore {
     return r.stdout;
   }
 
-  /** `put`: the record replaces the layer's record of the key, whole; a refusal throws with the writer's code and path. */
+  /**
+   * `put`: the record replaces the layer's record of the key, whole; a refusal throws with the writer's code and path. The
+   * writer takes how the record was measured with its key (the store spec, section 3.11, user_version 6): every producer of
+   * this package is the prequalifier's run, the full depth and off the audio's way, so `--depth` is QUALIFICATION_DEPTHS'
+   * `full` and `--under-load` 0.
+   * PRE: `key` is the record's (the writer refuses a key that is not its binary's, by code).
+   * POST: the writer exited 0 and the user layer this view keeps holds the record under the key, or a {@link StoreError}
+   * with the writer's code was thrown and nothing changed here.
+   */
   put(key: ShadowKey, record: QualificationRecord): void {
-    const r = this.run("write", ["put", "--scope", this.scope, "--offer", key.offer, "--host-class", key.hostClass], JSON.stringify(record), this.env);
+    const r = this.run("write", ["put", "--scope", this.scope, "--offer", key.offer, "--host-class", key.hostClass, "--depth", prequalifierDepth(), "--under-load", "0"], JSON.stringify(record), this.env);
     if (r.missing === true || r.status !== 0) throw failure("write", "put", r);
     if (this.user !== undefined) this.user = [...this.user.filter((u) => !sameKey(shadowKeyOf(u), key)), { layer: "user", sha256: key.sha256, format: key.format, uri: key.uri, offer: key.offer, host_class: key.hostClass, record }];
+    ensure(this.user === undefined || this.user.filter((u) => sameKey(shadowKeyOf(u), key)).length === 1, "QualificationStore.put: the user layer this view keeps holds the record under its key, once");
   }
 
   /** `delete`: the layer's record of the key; a key the layer does not hold is not an error. */

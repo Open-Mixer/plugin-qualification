@@ -21,6 +21,7 @@ import { judgeProbeOutput } from "./probe-judge.js";
 import { buildQualificationRecord } from "./qualification-record.js";
 import { readProbeOutput } from "./probe-output.js";
 import { storeExport } from "./store-export.support.js";
+import { prequalifierDepth, QualificationStore, SPAWNED_STORE } from "./qualification-store.js";
 
 const WRITE = process.env["PLUGIN_QUALIFICATION_DB_WRITE"] ?? "plugin-qualification-db-write";
 const READ = process.env["PLUGIN_QUALIFICATION_DB"] ?? "plugin-qualification-db";
@@ -59,7 +60,8 @@ function record() {
 const root = mkdtempSync(join(tmpdir(), "store-contract-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 
-const put = (doc: unknown) => run(WRITE, ["put", "--scope", "user", "--root", root, "--offer", "default", "--host-class", "x86-64"], JSON.stringify(doc));
+// how the record was measured is the writer's to take with the key (the store spec, section 3.11, user_version 6)
+const put = (doc: unknown) => run(WRITE, ["put", "--scope", "user", "--root", root, "--offer", "default", "--host-class", "x86-64", "--depth", prequalifierDepth(), "--under-load", "0"], JSON.stringify(doc));
 const del = (r: { sha256: string; format: string; uri: string }) => run(WRITE, ["delete", "--scope", "user", "--root", root, "--sha256", r.sha256, "--format", r.format, "--uri", r.uri, "--offer", "default", "--host-class", "x86-64"]);
 
 describe("plugin-qualification-db-write put refuses what section 3.7 says it refuses, by code, naming the path", () => {
@@ -107,6 +109,18 @@ describe("plugin-qualification-db-write put and delete, in a layer of the test's
   });
 });
 
+describe("QualificationStore.put puts through the writer the sync runs, in a layer of the test's own", () => {
+  it("a valid record is put by the store's own call, then deleted", () => {
+    const r = record();
+    const key = { sha256: r.binary.sha256, format: r.plugin.format, uri: r.plugin.id, offer: "default", hostClass: "x86-64" };
+    // the store's own argv, and the test's layer (--root) after it
+    const store = new QualificationStore("user", { run: (tool, args, input) => SPAWNED_STORE(tool, tool === "write" ? [...args, "--root", root] : args, input, commandEnv()) });
+    expect(() => store.put(key, r as never)).not.toThrow();
+    const gone = del(key);
+    expect(gone.status, gone.stderr).toBe(0);
+  });
+});
+
 describe("every optional field the writer maps is put, not refused as unmapped", () => {
   it("a record with the line, the rules, a cell's latency in ms, the plugin's name, the pool figures and a history block", () => {
     const r = JSON.parse(JSON.stringify(record())) as Record<string, any>;
@@ -141,18 +155,29 @@ describe("plugin-qualification-db reads what the sync asks of it", () => {
     if (out.status !== 0) expect(out.stderr).toMatch(/qualification-db\.[a-z-]+/);
   };
 
+  /** A layer of the test's own with one record in it, so that each shape below is read off a line and never off no line. */
+  const layer = (): string[] => {
+    const dir = mkdtempSync(join(root, "read-"));
+    const out = run(WRITE, ["put", "--scope", "user", "--root", dir, "--offer", "default", "--host-class", "x86-64", "--depth", prequalifierDepth(), "--under-load", "0"], JSON.stringify(record()));
+    expect(out.status, out.stderr).toBe(0);
+    const files = readdirSync(dir).filter((n) => n.endsWith(".sqlite"));
+    expect(files).toHaveLength(1);
+    return ["--base", join(dir, "absent.sqlite"), "--user", join(dir, files[0]!)];
+  };
+  const linesOf = (stdout: string): Record<string, unknown>[] => stdout.split("\n").filter(Boolean).map((l) => JSON.parse(l) as Record<string, unknown>);
+
   it("counts --layer user --json", () => {
-    const out = run(READ, ["counts", "--layer", "user", "--json"]);
+    const out = run(READ, ["counts", "--layer", "user", "--json", ...layer()]);
     if (out.status === 2) throw new Error(`unknown verb counts: ${out.stderr.trim()}`);
     verdict(out, "counts");
-    if (out.status === 0) for (const l of out.stdout.split("\n").filter(Boolean)) expect(JSON.parse(l)).toEqual({ format: expect.any(String), plugins: expect.any(Number), offered: expect.any(Number), not_offered: expect.any(Number) });
+    expect(linesOf(out.stdout)).toEqual([{ format: "lv2", plugins: 1, offered: expect.any(Number), not_offered: expect.any(Number) }]);
   });
 
   it("query --json --records --layer user: one object a record, with the record in it", () => {
-    const out = run(READ, ["query", "--json", "--records", "--layer", "user"]);
+    const out = run(READ, ["query", "--json", "--records", "--layer", "user", ...layer()]);
     if (out.status === 2) throw new Error(`unknown flag --records or --layer: ${out.stderr.trim()}`);
     verdict(out, "query --records");
-    if (out.status === 0) for (const l of out.stdout.split("\n").filter(Boolean)) expect(Object.keys(JSON.parse(l))).toEqual(["layer", "sha256", "format", "uri", "offer", "host_class", "record"]);
+    expect(linesOf(out.stdout).map((l) => Object.keys(l))).toEqual([["layer", "sha256", "format", "uri", "offer", "host_class", "set", "record"]]);
   });
 
   it("query --json --records refuses --rate: a record is not a cell", () => {
@@ -162,10 +187,12 @@ describe("plugin-qualification-db reads what the sync asks of it", () => {
   });
 
   it("query --json carries the per-file list of each result, never empty", () => {
-    const out = run(READ, ["query", "--json", "--layer", "user"]);
+    const out = run(READ, ["query", "--json", "--layer", "user", ...layer()]);
     if (out.status === 2) throw new Error(`unknown flag --layer: ${out.stderr.trim()}`);
     verdict(out, "query");
-    if (out.status === 0) for (const l of out.stdout.split("\n").filter(Boolean)) expect((JSON.parse(l) as { files: unknown[] }).files.length).toBeGreaterThan(0);
+    const results = linesOf(out.stdout) as { files: unknown[] }[];
+    expect(results.length).toBeGreaterThan(0);
+    for (const r of results) expect(r.files.length).toBeGreaterThan(0);
   });
 });
 

@@ -64,6 +64,11 @@
  * SHA-256 of every file the host loads and the parameter-layout fingerprint, through
  * plugin-db's pin.h.
  *
+ * THE STATE CHECK (state-restore.h): every control input and patch:writable parameter set away from its default,
+ * the state:interface properties saved beside the ports, restored into a fresh instance at the run's rate (every
+ * property saved again and compared, then a short render) and into one at another rate; the record carries it as
+ * `stateRestore`. `--state-restore` takes the check alone, the reproducer the record carries.
+ *
  * Emits one JSON object on stdout. Exit 0 measured, 2 could not instantiate, 3 no
  * such plugin — a host that cannot find a plugin and a host that found a broken one
  * are different failures and must not share an exit code.
@@ -91,9 +96,10 @@
 #include "lv2-measure-path.h"
 #include "lv2-measure-pin.h"
 #include "instantiated-mark.h"
+#include "state-restore.h"
 #include <omx-contract/check.h>
-#include <omx-contract/numbers.h>
 #include <omx-contract/json_write.h>
+#include <omx-dsp/definitions.h> /* OMX_DECLARED_RATES */
 #include <omx-dsp/units.h> /* omx_lin_to_db_d */
 #include <lv2/atom/atom.h>
 
@@ -132,6 +138,7 @@
 #include <lv2/midi/midi.h>
 #include <lv2/parameters/parameters.h>
 #include <lv2/patch/patch.h>
+#include <lv2/state/state.h>
 #include <lv2/units/units.h>
 #include <math.h>
 
@@ -1765,12 +1772,395 @@ static void cost_in_child(long held, struct cost_at *C) {
   *C = p.at;
 }
 
+/* ---- the state check (state-restore.h) ----
+ * An LV2 plugin's state is its control inputs, which the host keeps and restores, and the properties it stores through
+ * state:interface (its patch:writable parameters among them). The check sets every control input and every
+ * patch:writable parameter away from its default, saves the properties beside the ports, restores both into a fresh
+ * instance, and saves that instance again: every property must come back as it was saved. A plugin with no
+ * state:interface and no patch:writable parameter keeps nothing beyond its ports, and has nothing to check. */
+
+struct state_prop {
+  LV2_URID key, type;
+  uint32_t flags;
+  size_t size;
+  void *value;
+};
+
+struct state_props {
+  struct state_prop *p;
+  uint32_t n, cap;
+  size_t bytes;
+  int cut; /* the plugin stored past STATE_BLOB_MAX */
+};
+
+/**
+ * LV2_State_Store_Function: keeps a copy of one property, in the place of an earlier one of the same key.
+ * PRE: `handle` is a state_props, and `value` is given unless `size` is 0.
+ * POST: the properties kept fit their room and STATE_BLOB_MAX.
+ */
+static LV2_State_Status state_store(LV2_State_Handle handle, uint32_t key, const void *value, size_t size, uint32_t type, uint32_t flags) {
+  OMXC_PRE(handle && (value || size == 0));
+  struct state_props *s = handle;
+  if (s->bytes + size > STATE_BLOB_MAX) {
+    s->cut = 1;
+    return LV2_STATE_ERR_NO_SPACE;
+  }
+  struct state_prop *to = NULL;
+  for (uint32_t i = 0; i < s->n && !to; i++)
+    if (s->p[i].key == key) to = &s->p[i], s->bytes -= to->size, free(to->value);
+  if (!to) {
+    if (s->n == s->cap) {
+      const uint32_t cap = s->cap ? s->cap * 2 : 16;
+      struct state_prop *grown = realloc(s->p, cap * sizeof *grown);
+      if (!grown) return LV2_STATE_ERR_NO_SPACE;
+      s->p = grown, s->cap = cap;
+    }
+    to = &s->p[s->n++];
+  }
+  to->key = key, to->type = type, to->flags = flags, to->size = size;
+  to->value = malloc(size ? size : 1);
+  if (!to->value) return LV2_STATE_ERR_NO_SPACE;
+  memcpy(to->value, value, size);
+  s->bytes += size;
+  OMXC_POST(s->n <= s->cap && s->bytes <= STATE_BLOB_MAX);
+  return LV2_STATE_SUCCESS;
+}
+
+/**
+ * LV2_State_Retrieve_Function: the property stored under `key`.
+ * PRE: `handle` is a state_props, and `size`, `type` and `flags` are given.
+ * POST: none: NULL is the answer for a key that was never stored.
+ */
+static const void *state_retrieve(LV2_State_Handle handle, uint32_t key, size_t *size, uint32_t *type, uint32_t *flags) {
+  OMXC_PRE(handle && size && type && flags);
+  const struct state_props *s = handle;
+  for (uint32_t i = 0; i < s->n; i++)
+    if (s->p[i].key == key) {
+      *size = s->p[i].size, *type = s->p[i].type, *flags = s->p[i].flags;
+      return s->p[i].value;
+    }
+  return NULL;
+}
+
+/**
+ * A property's value as a number, when its type is one; 0 when it is not.
+ * PRE: `h`, `p` and `v` are given.
+ * POST: none: `v` is written only when the answer is 1.
+ */
+static int state_prop_number(const struct host *h, const struct state_prop *p, double *v) {
+  OMXC_PRE(h && p && v);
+  if (p->type == h->u_float && p->size == sizeof(float)) return *v = *(const float *)p->value, 1;
+  if (p->type == h->u_double && p->size == sizeof(double)) return *v = *(const double *)p->value, 1;
+  if (p->type == h->u_int && p->size == sizeof(int32_t)) return *v = *(const int32_t *)p->value, 1;
+  if (p->type == h->u_long && p->size == sizeof(int64_t)) return *v = (double)*(const int64_t *)p->value, 1;
+  if (p->type == h->u_bool && p->size == sizeof(int32_t)) return *v = *(const int32_t *)p->value, 1;
+  return 0;
+}
+
+/**
+ * What the plugin stores through state:interface, into `out`; the plugin's status, LV2_STATE_SUCCESS when it has
+ * none.
+ * PRE: `r` and `out` are given.
+ * POST: none: the status is the plugin's own.
+ */
+static LV2_State_Status state_save_props(struct rig *r, struct state_props *out) {
+  OMXC_PRE(r && out);
+  const LV2_State_Interface *si = m_extension_data(r->inst, LV2_STATE__interface);
+  const LV2_Feature map = { LV2_URID__map, &r->h->map };
+  const LV2_Feature *const features[] = { &map, NULL };
+  return si && si->save ? si->save(r->handle, state_store, out, LV2_STATE_IS_POD | LV2_STATE_IS_PORTABLE, features) : LV2_STATE_SUCCESS;
+}
+
+/**
+ * What the plugin takes back through state:interface; its status, LV2_STATE_SUCCESS when it has none.
+ * PRE: `r` and `from` are given.
+ * POST: none: the status is the plugin's own.
+ */
+static LV2_State_Status state_restore_props(struct rig *r, struct state_props *from) {
+  OMXC_PRE(r && from);
+  const LV2_State_Interface *si = m_extension_data(r->inst, LV2_STATE__interface);
+  const LV2_Feature map = { LV2_URID__map, &r->h->map };
+  const LV2_Feature *const features[] = { &map, NULL };
+  return si && si->restore ? si->restore(r->handle, state_retrieve, from, LV2_STATE_IS_POD | LV2_STATE_IS_PORTABLE, features) : LV2_STATE_SUCCESS;
+}
+
+/**
+ * Frees every property kept.
+ * PRE: `s` is given.
+ * POST: `s` holds nothing and can be filled again.
+ */
+static void state_props_free(struct state_props *s) {
+  OMXC_PRE(s);
+  for (uint32_t i = 0; i < s->n; i++) free(s->p[i].value);
+  free(s->p);
+  memset(s, 0, sizeof *s);
+  OMXC_POST(s->n == 0 && s->p == NULL && s->bytes == 0);
+}
+
+/**
+ * The instance saved again after the restore: every property saved first must be there, of the same type and value.
+ * PRE: `r`, `saved`, `stage` and `s` are given.
+ * POST: 1 only when every property saved was compared.
+ */
+static int state_props_compare(struct rig *r, const struct state_props *saved, const char *stage, double rate, struct state_restore *s) {
+  OMXC_PRE(r && saved && stage && s);
+  struct state_props again = { 0 };
+  state_stage(s, stage, rate);
+  const LV2_State_Status st = state_save_props(r, &again);
+  for (uint32_t i = 0; i < saved->n; i++) {
+    const struct state_prop *a = &saved->p[i], *b = NULL;
+    for (uint32_t k = 0; k < again.n && !b; k++)
+      if (again.p[k].key == a->key) b = &again.p[k];
+    if (st == LV2_STATE_SUCCESS && b && b->type == a->type && b->size == a->size && !memcmp(a->value, b->value, a->size)) continue;
+    const char *name = omx_lv2_urid_unmap(a->key);
+    s->outcome = STATE_LOST;
+    snprintf(s->param, sizeof s->param, "%s", name ? name : "an unmapped key");
+    double va = 0.0, vb = 0.0;
+    if (b && state_prop_number(r->h, a, &va) && state_prop_number(r->h, b, &vb)) s->has_values = 1, s->saved = va, s->restored = vb;
+    if (st != LV2_STATE_SUCCESS)
+      snprintf(s->detail, sizeof s->detail, "state:interface save returned %d after the restore", (int)st);
+    else if (!b)
+      snprintf(s->detail, sizeof s->detail, "%.100s was saved, and is not saved again after the restore", s->param);
+    else if (s->has_values)
+      snprintf(s->detail, sizeof s->detail, "%.100s did not come back at %.20s: saved %.9g, restored %.9g", s->param, stage, va, vb);
+    else
+      snprintf(s->detail, sizeof s->detail, "%.100s did not come back at %.20s: its bytes differ", s->param, stage);
+    state_props_free(&again);
+    return 0;
+  }
+  s->properties = saved->n;
+  state_props_free(&again);
+  OMXC_POST(s->properties == saved->n);
+  return 1;
+}
+
+/**
+ * Activated, every patch:Set it is to get delivered on silence, then the fixed render: STATE_RENDER_BLOCKS blocks of
+ * seeded noise on every audio input, every audio output kept in `out`; the samples kept.
+ * PRE: `r` and `out` are given.
+ * POST: no more than `cap` samples are kept.
+ */
+static size_t state_render(struct rig *r, float *out, size_t cap) {
+  OMXC_PRE(r && out);
+  const struct host *h = r->h;
+  const uint32_t settle = (uint32_t)(h->n_params / PATCH_SETS_PER_BLOCK) + 1u;
+  size_t kept = 0;
+  unsigned rng = 0x737461u;
+  m_activate(r->inst);
+  for (uint32_t b = 0; b < settle; b++) {
+    zero_inputs(r);
+    rig_prepare(r);
+    m_run(r->inst, r->block);
+    rig_after(r);
+  }
+  for (uint32_t b = 0; b < STATE_RENDER_BLOCKS; b++) {
+    fill_input(r, &rng, 1, r->block, 0.0, 0);
+    rig_prepare(r);
+    m_run(r->inst, r->block);
+    rig_after(r);
+    const float *o = rig_out(r);
+    for (size_t i = 0; i < (size_t)h->n_audio_out * r->block && kept < cap; i++) out[kept++] = o[i];
+  }
+  m_deactivate(r->inst);
+  OMXC_POST(kept <= cap);
+  return kept;
+}
+
+/**
+ * The largest distance between two renders of `n` samples; infinite when a sample of either is not finite.
+ * PRE: both renders are given unless `n` is 0.
+ * POST: never below 0.
+ */
+static double state_max_diff(const float *a, const float *b, size_t n) {
+  OMXC_PRE((a && b) || n == 0);
+  double worst = 0.0;
+  for (size_t i = 0; i < n; i++) {
+    const double d = isfinite(a[i]) && isfinite(b[i]) ? fabs((double)a[i] - (double)b[i]) : INFINITY;
+    if (d > worst) worst = d;
+  }
+  OMXC_POST(worst >= 0.0);
+  return worst;
+}
+
+/**
+ * Frees an instance of the check and its rig.
+ * PRE: none: NULL is nothing to close.
+ * POST: none: `r` is freed.
+ */
+static void state_close(struct rig *r) {
+  if (r == NULL) return;
+  m_free(r->inst);
+  rig_close(r);
+}
+
+/**
+ * A fresh instance at `rate` restored: the control inputs set by the host, the properties by the plugin; NULL, the
+ * check failed at its stage, when the plugin refused.
+ * PRE: `controls`, `saved` and `s` are given, `rate` is above 0 and the run holds its host.
+ * POST: an instance is returned only while the check has lost nothing.
+ */
+static struct rig *state_restored(double rate, const float *controls, struct state_props *saved, struct state_restore *s) {
+  OMXC_PRE(controls && saved && s && rate > 0 && g_run.H);
+  struct host *H = g_run.H;
+  struct rig *r = rig_open(H, rate, g_run.block);
+  if (r == NULL) {
+    s->outcome = STATE_LOST;
+    snprintf(s->detail, sizeof s->detail, "the plugin did not instantiate again at %.0f Hz for the restore", rate);
+    return NULL;
+  }
+  for (uint32_t i = 0; i < H->n_ports; i++)
+    if (H->pk[i] == PK_CONTROL_IN) r->controls[i] = controls[i];
+  const LV2_State_Status st = state_restore_props(r, saved);
+  if (st != LV2_STATE_SUCCESS) {
+    s->outcome = STATE_LOST;
+    snprintf(s->detail, sizeof s->detail, "state:interface restore returned %d on the state the plugin saved", (int)st);
+    state_close(r);
+    return NULL;
+  }
+  OMXC_POST(s->outcome != STATE_LOST);
+  return r;
+}
+
+/**
+ * The check itself, in the child (state_restore_in_child): `s` holds the rates and the reproducer on entry.
+ * PRE: `s` holds a rate and the run holds its host.
+ * POST: a check that reached its last stage is ok or lost.
+ */
+static void state_check(void *ctx, struct state_restore *s) {
+  OMXC_PRE(s && s->rate > 0 && g_run.H);
+  (void)ctx;
+  struct host *H = g_run.H;
+  const size_t cap = (size_t)STATE_RENDER_BLOCKS * g_run.block * (H->n_audio_out ? H->n_audio_out : 1);
+  float *render_a = calloc(cap, sizeof(float)), *render_b = calloc(cap, sizeof(float)), *render_c = calloc(cap, sizeof(float));
+  float *controls = calloc(H->n_ports ? H->n_ports : 1, sizeof(float));
+  struct state_props saved = { 0 };
+
+  state_stage(s, "set", s->rate);
+  struct rig *a = rig_open(H, s->rate, g_run.block);
+  if (a == NULL || !render_a || !render_b || !render_c || !controls) {
+    s->outcome = STATE_NOT_ATTEMPTED;
+    snprintf(s->detail, sizeof s->detail, a ? "no memory for the renders" : "the plugin did not instantiate");
+    return;
+  }
+  if (m_extension_data(a->inst, LV2_STATE__interface) == NULL && H->n_params == 0) {
+    s->outcome = STATE_NOT_ATTEMPTED;
+    snprintf(s->detail, sizeof s->detail, "no state:interface and no patch:writable parameter: its state is its control inputs, which the host restores");
+    state_close(a);
+    return;
+  }
+  /* every control input and every patch:writable parameter away from its default */
+  for (uint32_t i = 0; i < H->n_ports; i++)
+    if (H->pk[i] == PK_CONTROL_IN && !isnan(H->mins[i]) && !isnan(H->maxes[i]) && H->maxes[i] > H->mins[i]) {
+      a->controls[i] = (float)state_away(H->mins[i], H->maxes[i], isnan(H->defs[i]) ? H->mins[i] : H->defs[i], H->is_int[i] || H->is_toggled[i]);
+      s->params++;
+    }
+  for (int k = 0; k < H->n_params; k++) {
+    const struct param *p = &H->params[k];
+    a->pvals[k] = state_away(p->lo, p->hi, p->def, p->type == H->u_int || p->type == H->u_long || p->type == H->u_bool);
+  }
+  a->patch_live = H->n_params > 0;
+  for (uint32_t i = 0; i < H->n_ports; i++) controls[i] = a->controls[i];
+  /* the saved instance's render (its patch:Set delivered first), then its state */
+  const size_t kept_a = state_render(a, render_a, cap);
+  state_stage(s, "save", s->rate);
+  const LV2_State_Status st = state_save_props(a, &saved);
+  state_close(a);
+  if (st != LV2_STATE_SUCCESS) {
+    s->outcome = STATE_LOST;
+    snprintf(s->detail, sizeof s->detail, saved.cut ? "the plugin stored a state larger than %u bytes" : "state:interface save returned %d",
+             saved.cut ? (unsigned)STATE_BLOB_MAX : (unsigned)st);
+    return;
+  }
+
+  /* a fresh instance at the same rate: every property, then the render */
+  state_stage(s, "restore", s->rate);
+  struct rig *b = state_restored(s->rate, controls, &saved, s);
+  if (b == NULL || !state_props_compare(b, &saved, "params", s->rate, s)) {
+    state_close(b);
+    return;
+  }
+  state_stage(s, "render", s->rate);
+  const size_t kept_b = state_render(b, render_b, cap);
+  state_close(b);
+  /* the render is compared only where a second restored instance renders the same as the first */
+  struct state_restore scratch = *s;
+  struct rig *c = state_restored(s->rate, controls, &saved, &scratch);
+  const size_t kept_c = c ? state_render(c, render_c, cap) : 0;
+  state_close(c);
+  if (kept_a && kept_a == kept_b && kept_b == kept_c) {
+    const double noise = state_max_diff(render_b, render_c, kept_b);
+    s->render_max_diff = state_max_diff(render_a, render_b, kept_a);
+    if (noise > STATE_RENDER_TOLERANCE) {
+      s->render = STATE_RENDER_NONDETERMINISTIC, s->render_max_diff = noise;
+    } else if (s->render_max_diff > STATE_RENDER_TOLERANCE) {
+      s->render = STATE_RENDER_DIFFERS;
+      s->outcome = STATE_LOST;
+      snprintf(s->detail, sizeof s->detail, "every property came back, the render did not: %.9g apart at most", s->render_max_diff);
+      return;
+    } else {
+      s->render = STATE_RENDER_SAME;
+    }
+  }
+
+  /* a fresh instance at another rate: restored, activated there, every property saved again */
+  state_stage(s, "restore-at-rate", s->other_rate);
+  struct rig *d = state_restored(s->other_rate, controls, &saved, s);
+  if (d == NULL) return;
+  m_activate(d->inst);
+  const int same = state_props_compare(d, &saved, "params-at-rate", s->other_rate, s);
+  m_deactivate(d->inst);
+  state_close(d);
+  if (same) {
+    s->outcome = STATE_OK;
+    s->stage[0] = 0, s->stage_rate = 0;
+  }
+  state_props_free(&saved);
+  OMXC_POST(s->outcome == STATE_OK || s->outcome == STATE_LOST);
+}
+
+/**
+ * The check of the run's plugin at the run's rate and block, from a child of its own; the reproducer is this
+ * program's own invocation of it, under the LV2_PATH it read.
+ * PRE: `uri` and `s` are given and the run has its rate.
+ * POST: the outcome is one of enum state_outcome.
+ */
+static void state_restore_run(const char *uri, struct state_restore *s) {
+  OMXC_PRE(uri && s && g_run.rate > 0);
+  memset(s, 0, sizeof *s);
+  s->rate = g_run.rate;
+  s->other_rate = state_other_rate(s->rate, NULL, 0);
+  const char *path = getenv("LV2_PATH");
+  snprintf(s->reproducer, sizeof s->reproducer, "%s%s%slv2_measure --state-restore %s %.0f %u", path ? "LV2_PATH=" : "", path ? path : "",
+           path ? " " : "", uri, s->rate, g_run.block);
+  s->outcome = STATE_NOT_ATTEMPTED;
+  state_restore_in_child(state_check, NULL, s);
+  OMXC_POST(s->outcome >= STATE_NOT_ATTEMPTED && s->outcome <= STATE_TIMEOUT);
+}
+
+/**
+ * One JSON string to the output stream (state_restore_emit's writer).
+ * PRE: `s` is given.
+ * POST: none: the stream's errors are read at main's flush.
+ */
+static void jout_string(const char *s) {
+  OMXC_PRE(s);
+  json_str(jout, s);
+}
+
+/**
+ * Prints how the program is called.
+ * PRE: `out` and `self` are given.
+ * POST: none.
+ */
 static void usage(FILE *out, const char *self) {
+  OMXC_PRE(out && self);
   fprintf(out,
           "usage: %s [flags] <plugin-uri> [rate] [block] [cycles] [repeats]\n"
           "       %s --pin <plugin-uri>\n"
+          "       %s --state-restore <plugin-uri> [rate] [block]   (the state check alone: one {\"uri\",\"stateRestore\"} line,\n"
+          "          exit 1 when the state did not come back)\n"
           "       %s --help\n\n%s",
-          self, self, self, LV2_MEASURE_OPTIONS_HELP);
+          self, self, self, self, LV2_MEASURE_OPTIONS_HELP);
 }
 
 /**
@@ -1794,7 +2184,7 @@ int main(int argc, char **argv) {
   }
   /* The flags anywhere on the line, the positionals in their order. */
   const char *pos[5] = {NULL};
-  int npos = 0, pin = 0;
+  int npos = 0, pin = 0, state_only = 0;
   lv2_measure_options_init(&g_opts);
   for (int i = 1; i < argc;) {
     const char *why = NULL;
@@ -1804,6 +2194,11 @@ int main(int argc, char **argv) {
     }
     if (!strcmp(argv[i], "--pin")) {
       pin = 1;
+      i++;
+      continue;
+    }
+    if (!strcmp(argv[i], "--state-restore")) {
+      state_only = 1;
       i++;
       continue;
     }
@@ -2032,6 +2427,20 @@ int main(int argc, char **argv) {
   g_run.H = H, g_run.rate = rate, g_run.block = block, g_run.use_noise = use_noise;
   g_run.warmup_blocks = warmup_blocks, g_run.measured_blocks = measured_blocks, g_run.n_audio_out = n_audio_out;
 
+  /* --state-restore: the check alone, the reproducer a record carries */
+  if (state_only) {
+    struct state_restore check;
+    state_restore_run(uri, &check);
+    fprintf(jout, "{\"uri\":");
+    json_str(jout, uri);
+    fprintf(jout, ",\"stateRestore\":");
+    state_restore_emit(jout, &check, jout_string);
+    fprintf(jout, "}\n");
+    fflush(jout);
+    release(H, required, optional, uri_node, world);
+    return check.outcome == STATE_OK || check.outcome == STATE_NOT_ATTEMPTED ? 0 : 1;
+  }
+
   /* ---- lifecycle: instantiate and destroy, counting what does not come back ---- */
   struct lifecycle_pass life;
   memset(&life, 0, sizeof life);
@@ -2184,7 +2593,7 @@ int main(int argc, char **argv) {
    * outputs digital silence, which is why this runs blocks and checks the output is
    * finite and non-silent for a plugin that was given signal. A plugin that dies or
    * goes quiet at a rate must not be offered at that rate. The rates are the declared ones
-   * (OMX_DECLARED_RATES, <omx-contract/numbers.h>: omx-contract's STANDARD_SAMPLE_RATES). The probe
+   * (OMX_DECLARED_RATES, <omx-dsp/definitions.h>: omx-dsp's STANDARD_SAMPLE_RATES). The probe
    * runs through the same host as everything else — options, worker — so a plugin whose sound
    * depends on its worker is measured built. */
   fprintf(jout, ",\"rates\":{");
@@ -2230,6 +2639,13 @@ int main(int argc, char **argv) {
     }
     emit_latency(rate, &lat);
     emit_cost(rate, &cost, block, H->instrument, &footprint, &curve);
+  }
+  {
+    /* the state check, after every measurement, in a child of its own */
+    struct state_restore check;
+    state_restore_run(uri, &check);
+    fprintf(jout, ",\"stateRestore\":");
+    state_restore_emit(jout, &check, jout_string);
   }
   emit_host_facts(H);
   emit_feature_options();

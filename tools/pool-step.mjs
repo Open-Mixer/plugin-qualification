@@ -13,18 +13,18 @@
 import "../dist/qualification-cli-start.js";
 import { spawn, spawnSync } from "node:child_process";
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
-import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { ensure } from "../dist/contract-check.js";
+import { connectToHost, freeHostPort } from "../dist/host-listen.js";
 import { pinWord, pinWords } from "../dist/pins-file.js";
 
 const [uri, windowMsWord] = process.argv.slice(2);
 const windowMs = Number(windowMsWord);
 const signalTool = process.env.OMX_ISOLATED_SIGNAL;
 const hostd = process.env.PLUGIN_HOSTD ?? "plugin-hostd";
-const port = 40000 + (process.pid % 20000);
-const CONNECT_TRIES = 50;
+const port = await freeHostPort();
 const COMMAND_MS = Number(process.env.OMX_ADMIT_STEP_MS ?? 0) || 30000;
 const INSTANCE = 0;
 const WORKER_SPAWN = -503;
@@ -39,18 +39,6 @@ let ended = false;
 host.on("exit", () => (ended = true));
 host.on("error", () => (ended = true));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
-async function connect() {
-  for (let i = 0; i < CONNECT_TRIES && !ended; i++) {
-    const s = await new Promise((resolve) => {
-      const c = createConnection({ port, host: "127.0.0.1" }, () => resolve(c));
-      c.on("error", () => resolve(undefined));
-    });
-    if (s !== undefined) return s;
-    await sleep(100);
-  }
-  return undefined;
-}
 
 function commander(sock) {
   let buffer = "";
@@ -149,8 +137,16 @@ function best(windows) {
   };
 }
 
+/**
+ * The step: the plugin's pin learned, then its windows with the pool off and on, in turn.
+ * PRE: the daemon was started on `port`, the environment names the JACK server and the signal tool, and the window is
+ * more than 0 ms.
+ * POST: the facts src/qualify-pool.ts judges: `started: false` with the problem when nothing was learned about the plugin,
+ * `added: false` when it was refused, else the best window of each mode.
+ */
 async function main() {
-  const sock = await connect();
+  if (!signalTool || !(windowMs > 0)) throw new TypeError("pool-step: a signal tool and a window of more than 0 ms are given");
+  const sock = await connectToHost(port, () => ended);
   if (sock === undefined) return { started: false, problem: `${hostd} did not listen` };
   const send = commander(sock);
   // the first add teaches the daemon the plugin's pin; the store holds it once the plugin is in
@@ -180,15 +176,21 @@ async function main() {
   const off = best(offs);
   const on = best(ons);
   sock.destroy();
+  ensure([off, on].every((w) => w.problem !== undefined || w.workers !== undefined), "pool-step: each mode has its figures, or why it has none");
   return { started: true, added: true, off, on, poolApplied: on.poolOfWorker === POOL_ON && off.poolOfWorker !== POOL_ON };
 }
 
-const result = await main();
+let result;
 try {
-  process.kill(-host.pid, "SIGKILL");
-} catch {
-  // the host went on its own
+  result = await main();
+} finally {
+  // whatever the step threw, no host and no state directory is left behind
+  try {
+    process.kill(-host.pid, "SIGKILL");
+  } catch {
+    // the host went on its own
+  }
+  rmSync(state, { recursive: true, force: true });
 }
-rmSync(state, { recursive: true, force: true });
 process.stdout.write(`${JSON.stringify(result)}\n`);
 process.exit(0);

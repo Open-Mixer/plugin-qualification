@@ -18,9 +18,12 @@
 // under LD_PRELOAD=rt_watch.so in a process group of its own, which the end takes whole.
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { createConnection } from "node:net";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+
+import { isCompareHost } from "../dist/compare.js";
+import { ensure } from "../dist/contract-check.js";
+import { connectToHost, freeHostPort } from "../dist/host-listen.js";
 
 const [host, spec, optText] = process.argv.slice(2);
 const opt = JSON.parse(optText ?? "{}");
@@ -247,8 +250,15 @@ async function endGroup(pgid, alive) {
 
 // ------------------------------------------------------------------ the protocol hosts
 
+/**
+ * One plugin under a host of the mod-host protocol, started here on a port of its own.
+ * PRE: `host` is one of src/compare.ts COMPARE_HOSTS and not jalv, which has no such socket, and the JACK server the options name answers.
+ * POST: what was seen, for src/compare.ts to judge: `installed: false` when the host is not on the PATH, `started: false`
+ * with the problem when it never listened, else its steps. The host and whatever it started are gone.
+ */
 async function protocolHost() {
-  const port = 20000 + (process.pid % 20000);
+  if (host === "jalv" || !isCompareHost(host ?? "")) throw new TypeError(`compare-host: ${String(host)} is no host of the mod-host protocol`);
+  const port = await freeHostPort();
   const args = ["-n", "-p", String(port)];
   if (host === "plugin-hostd") {
     // the comparison asks plugin-hostd to host, not to judge: the pins are plugin-qualify's other job
@@ -267,14 +277,7 @@ async function protocolHost() {
   if (failed === "ENOENT") return { installed: false };
   const alive = () => end === undefined;
   const deathOf = () => end ?? "alive";
-  let sock;
-  for (let i = 0; i < 50 && alive() && sock === undefined; i++) {
-    sock = await new Promise((resolve) => {
-      const c = createConnection({ port, host: "127.0.0.1" }, () => resolve(c));
-      c.on("error", () => resolve(undefined));
-    });
-    if (sock === undefined) await sleep(100);
-  }
+  const sock = await connectToHost(port, () => !alive());
   if (sock === undefined) {
     try {
       process.kill(-h.pid, "SIGKILL");
@@ -304,6 +307,7 @@ async function protocolHost() {
   const finish = async () => {
     sock.destroy();
     await endGroup(h.pid, alive);
+    ensure(obs.load !== undefined && obs.cycles !== undefined, "compare-host: a host that listened leaves its load and its cycles");
     return obs;
   };
   const crashed = (step) => {

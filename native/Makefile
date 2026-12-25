@@ -6,28 +6,29 @@
 #
 #   make -C native           build/clap-qualify, build/lv2_measure, build/lv2_host_probe, build/jack_peak, build/rt_interpose.so, build/rt_watch.so, build/jack_compare,
 #                            build/fixtures/{rt-safe,rt-unsafe,controls,params-2048,params-2049,info-fails,leaky-delay,undeclared-delay}.clap,
+#                            build/fixtures/{state,state-drops-param,state-rate-loss,state-noise}.clap, build/fixtures-faulty/state-crash.clap (the state check's),
 #                            build/fixtures-faulty/{crashes-at-load,hangs}.clap, apart: a scan of build/fixtures never meets them,
 #                            build/fixtures/{synth,synth-alloc,synth-midi,synth-voices,synth-no-voices,synth-input,synth-strict,synth-attack,synth-delay,synth-sweep}.clap,
 #                            build/fixtures/{pool-synth,pool-synth-slow,pool-synth-quiet,pool-synth-helper,pool-synth-serial}.clap (the pool step's),
 #                            build/fixtures/{requires-voice-info,requires-timer,requires-thread-pool}.clap,
 #                            build/fixtures/fail-alloc.so, build/fixtures-faulty/hogs-memory.clap (apart, as the faulty ones),
 #                            build/fixtures-faulty/synth-voice-memory.clap (apart, its memory fails any budget),
-#                            build/fixtures/lv2/{rt-safe,rt-unsafe,host-faithfulness,synth,synth-alloc,synth-attack,synth-delay,synth-late,synth-decay,synth-crash,synth-input,synth-thru,synth-sweep,latency,activate-reads,needs-display,abi-breaker,eq10q}.lv2,
+#                            build/fixtures/lv2/{rt-safe,rt-unsafe,host-faithfulness,synth,synth-alloc,synth-attack,synth-delay,synth-late,synth-decay,synth-crash,synth-input,synth-thru,synth-sweep,latency,activate-reads,needs-display,abi-breaker,eq10q,state}.lv2,
 #                            build/fixtures-faulty/lv2/{leaks,large-activate,keeps-memory}.lv2 (apart, as the faulty ones)
 #   build/lv2_measure_options_test    the measurer's feature options oracle
 #   build/lv2_measure_path_test       the oracle of the LV2 search path made absolute before lilv reads it
 #   make -C native asan      build/asan/lv2_measure, the measurer under AddressSanitizer, for the tests'
 #                            leak check; never installed, and not in `all` (Fedora's gcc lacks libasan)
 #   make -C native deps      fetch the CLAP, plugin-db and plugin-hostd headers at the pinned tags into deps/, the
-#                            omx-contract header the LV2 measurer reads its rates from, and omx-clap's
+#                            omx-dsp headers the LV2 measurer reads its rates from, omx-contract's, and omx-clap's
 #                            LV2 feature provider (libomx-clap-lv2), built and installed into deps/
 #   make -C native install DESTDIR=... LIBEXECDIR=...   the prober, the measurer, the interposer and the LV2 host
 #                            probe, for a package
 #
 # The CLAP headers come from `pkg-config clap` (Fedora clap-devel), else deps/clap; the pin header from
 # `pkg-config plugin-db` (plugin-db-devel) and the protocol's from `pkg-config plugin-hostd-protocol`
-# (plugin-hostd-protocol-devel), else deps/plugin-db and deps/plugin-hostd-protocol. omx-contract's limits
-# header from `pkg-config omx-contract` (omx-contract-devel, libomx-contract-dev), else deps/omx-contract. lilv and the LV2
+# (plugin-hostd-protocol-devel), else deps/plugin-db and deps/plugin-hostd-protocol. omx-contract's
+# headers from `pkg-config omx-contract` (omx-contract-devel, libomx-contract-dev), else deps/omx-contract. lilv and the LV2
 # headers from `pkg-config lilv-0` (lilv-devel, liblilv-dev). The LV2 measurer's host features are omx-clap's
 # provider, `pkg-config omx-clap-lv2` (omx-clap-lv2-devel, libomx-clap-lv2-dev), else deps/omx-clap-lv2.
 
@@ -67,16 +68,15 @@ PLUGIN_HOSTD_CFLAGS ?= -Ideps/plugin-db/include -Ideps/plugin-hostd-protocol/inc
 PLUGIN_HOSTD_LIBS ?= $(shell $(PKG_CONFIG) --libs libcrypto)
 endif
 
-# the measurer's rates are omx-contract's OMX_DECLARED_RATES, from <omx-contract/numbers.h>; the JSON string
-# literals of every tool are spelled by <omx-contract/json_write.h> (src/no-json-escape-loop.test.ts)
+# the JSON string literals of every tool are spelled by <omx-contract/json_write.h> (src/no-json-escape-loop.test.ts)
 ifeq ($(shell $(PKG_CONFIG) --exists omx-contract && echo true),true)
 OMX_CONTRACT_CFLAGS ?= $(shell $(PKG_CONFIG) --cflags omx-contract)
 else
 OMX_CONTRACT_CFLAGS ?= -Ideps/omx-contract/include
 endif
 
-# omx-dsp's headers, the level conversions the measurers call (omx_lin_to_db_d): the installed omx-dsp-devel /
-# libomxdsp-dev, else the headers `make deps` fetches
+# omx-dsp's headers, the measurer's rates (OMX_DECLARED_RATES, <omx-dsp/definitions.h>) and the level conversions the
+# measurers call (omx_lin_to_db_d): the installed omx-dsp-devel / libomxdsp-dev, else the headers `make deps` fetches
 ifeq ($(shell $(PKG_CONFIG) --exists omx-dsp && echo true),true)
 OMX_DSP_CFLAGS ?= $(shell $(PKG_CONFIG) --cflags omx-dsp)
 else
@@ -105,8 +105,9 @@ CFLAGS += -std=gnu11 -Wall -Wextra -Werror=implicit-function-declaration -Werror
 
 all: $(BUILD)/clap-qualify $(BUILD)/pin_digest $(BUILD)/lv2_measure $(BUILD)/lv2_host_probe $(BUILD)/isolated_signal $(BUILD)/jack_peak $(BUILD)/rt_watch.so $(BUILD)/jack_compare $(BUILD)/lv2_measure_options_test $(BUILD)/lv2_measure_path_test $(BUILD)/rt_interpose_test $(BUILD)/no_task_dir.so $(BUILD)/rt_interpose.so $(BUILD)/fixtures/rt-safe.clap $(BUILD)/fixtures/rt-unsafe.clap $(BUILD)/fixtures/worker-allocates.clap $(BUILD)/fixtures/worker-idle.clap \
 	$(BUILD)/fixtures/controls.clap $(BUILD)/fixtures/params-2048.clap $(BUILD)/fixtures/params-2049.clap \
+	$(BUILD)/fixtures/state.clap $(BUILD)/fixtures/state-drops-param.clap $(BUILD)/fixtures/state-rate-loss.clap $(BUILD)/fixtures/state-noise.clap $(BUILD)/fixtures-faulty/state-crash.clap \
 	$(BUILD)/fixtures/info-fails.clap $(BUILD)/fixtures/leaky-delay.clap $(BUILD)/fixtures/undeclared-delay.clap \
-	$(BUILD)/fixtures-faulty/crashes-at-load.clap $(BUILD)/fixtures-faulty/hangs.clap $(BUILD)/fixtures-faulty/rate-pinned.clap \
+	$(BUILD)/fixtures-faulty/crashes-at-load.clap $(BUILD)/fixtures-faulty/hangs.clap $(BUILD)/fixtures-faulty/rate-pinned.clap $(BUILD)/fixtures/reactivation-trace.clap \
 	$(BUILD)/fixtures/synth.clap $(BUILD)/fixtures/synth-alloc.clap $(BUILD)/fixtures/synth-midi.clap \
 	$(BUILD)/fixtures/synth-voices.clap $(BUILD)/fixtures/synth-no-voices.clap $(BUILD)/fixtures/synth-input.clap \
 	$(BUILD)/fixtures/synth-strict.clap $(BUILD)/fixtures/synth-drum.clap $(BUILD)/fixtures/synth-attack.clap $(BUILD)/fixtures/synth-decay.clap $(BUILD)/fixtures/synth-delay.clap $(BUILD)/fixtures/synth-sweep.clap \
@@ -115,6 +116,7 @@ all: $(BUILD)/clap-qualify $(BUILD)/pin_digest $(BUILD)/lv2_measure $(BUILD)/lv2
 	$(BUILD)/fixtures/fail-alloc.so $(BUILD)/fixtures-faulty/hogs-memory.clap \
 	$(BUILD)/fixtures/lv2/rt-safe.lv2/gain.so $(BUILD)/fixtures/lv2/rt-unsafe.lv2/gain.so $(BUILD)/fixtures/lv2/worker-allocates.lv2/gain.so $(BUILD)/fixtures/lv2/activate-reads.lv2/gain.so $(BUILD)/fixtures/lv2/needs-display.lv2/gain.so $(BUILD)/fixtures/lv2/abi-breaker.lv2/gain.so \
 	$(BUILD)/fixtures/lv2/host-faithfulness.lv2/host-faithfulness.so \
+	$(BUILD)/fixtures/lv2/state.lv2/state.so \
 	$(BUILD)/fixtures/lv2/synth.lv2/synth.so $(BUILD)/fixtures/lv2/synth-alloc.lv2/synth.so $(BUILD)/fixtures/lv2/synth-drum.lv2/synth.so \
 	$(BUILD)/fixtures/lv2/synth-attack.lv2/synth.so $(BUILD)/fixtures/lv2/synth-delay.lv2/synth.so $(BUILD)/fixtures/lv2/synth-late.lv2/synth.so $(BUILD)/fixtures/lv2/synth-decay.lv2/synth.so $(BUILD)/fixtures/lv2/synth-crash.lv2/synth.so $(BUILD)/fixtures/lv2/synth-input.lv2/synth.so $(BUILD)/fixtures/lv2/synth-thru.lv2/synth.so $(BUILD)/fixtures/lv2/synth-sweep.lv2/synth.so \
 	$(BUILD)/fixtures/lv2/latency.lv2/latency.so $(BUILD)/fixtures/lv2/spaced.lv2/manifest.ttl \
@@ -126,11 +128,11 @@ $(BUILD) $(BUILD)/fixtures $(BUILD)/fixtures-faulty:
 	mkdir -p $@
 
 # -rdynamic is not needed: the interposer's symbols are found through the preload, never exported by the prober
-$(BUILD)/clap-qualify: clap-qualify.c pool-host.c pool-host.h rt-interpose.h rss-kb.h timing-sched.h note-onset.h instantiated-mark.h | $(BUILD)
+$(BUILD)/clap-qualify: clap-qualify.c pool-host.c pool-host.h rt-interpose.h rss-kb.h timing-sched.h note-onset.h instantiated-mark.h state-restore.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(CLAP_CFLAGS) $(PLUGIN_HOSTD_CFLAGS) $(OMX_CONTRACT_CFLAGS) $(LDFLAGS) -o $@ clap-qualify.c pool-host.c $(PLUGIN_HOSTD_LIBS) -ldl -lm -lpthread
 
 LV2_MEASURE_SRC := lv2-measure.c lv2-measure-options.c lv2-measure-pin.c lv2-measure-path.c
-LV2_MEASURE_HDR := lv2-measure-options.h lv2-measure-pin.h lv2-measure-path.h rt-interpose.h rss-kb.h timing-sched.h note-onset.h instantiated-mark.h
+LV2_MEASURE_HDR := lv2-measure-options.h lv2-measure-pin.h lv2-measure-path.h rt-interpose.h rss-kb.h timing-sched.h note-onset.h instantiated-mark.h state-restore.h
 
 # as openmixer built it: no FMA contraction, so a figure is the same on every architecture and compiler
 $(BUILD)/lv2_measure: $(LV2_MEASURE_SRC) $(LV2_MEASURE_HDR) | $(BUILD)
@@ -209,6 +211,10 @@ $(BUILD)/fixtures-faulty/crashes-at-load.clap: fixtures/gain.c | $(BUILD)/fixtur
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(CLAP_CFLAGS) -DFIXTURE_CRASHES_AT_LOAD -shared -fPIC -fvisibility=hidden $(LDFLAGS) -o $@ $<
 $(BUILD)/fixtures-faulty/rate-pinned.clap: fixtures/gain.c | $(BUILD)/fixtures-faulty
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(CLAP_CFLAGS) -DFIXTURE_RATE_PINNED -shared -fPIC -fvisibility=hidden $(LDFLAGS) -o $@ $<
+
+# the well-behaved gain that writes each step of its life: one instance activated again at each rate
+$(BUILD)/fixtures/reactivation-trace.clap: fixtures/gain.c | $(BUILD)/fixtures
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(CLAP_CFLAGS) -DFIXTURE_TRACE -shared -fPIC -fvisibility=hidden $(LDFLAGS) -o $@ $<
 
 $(BUILD)/fixtures-faulty/hangs.clap: fixtures/gain.c | $(BUILD)/fixtures-faulty
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(CLAP_CFLAGS) -DFIXTURE_HANGS -shared -fPIC -fvisibility=hidden $(LDFLAGS) -o $@ $<
@@ -307,6 +313,19 @@ $(BUILD)/fixtures/fail-alloc.so: fixtures/fail-alloc.c | $(BUILD)/fixtures
 
 $(BUILD)/fixtures/controls.clap: fixtures/controls.c | $(BUILD)/fixtures
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(CLAP_CFLAGS) -shared -fPIC -fvisibility=hidden $(LDFLAGS) -o $@ $<
+
+# the state check's fixtures (src/clap-state-restore.test.ts): one that restores every parameter, one that drops one,
+# one that loses one only when restored at another rate, one whose render is never the same twice
+$(BUILD)/fixtures/state.clap: fixtures/state.c | $(BUILD)/fixtures
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(CLAP_CFLAGS) -shared -fPIC -fvisibility=hidden $(LDFLAGS) -o $@ $<
+$(BUILD)/fixtures/state-drops-param.clap: fixtures/state.c | $(BUILD)/fixtures
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(CLAP_CFLAGS) -DFIXTURE_DROPS_PARAM -shared -fPIC -fvisibility=hidden $(LDFLAGS) -o $@ $<
+$(BUILD)/fixtures/state-rate-loss.clap: fixtures/state.c | $(BUILD)/fixtures
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(CLAP_CFLAGS) -DFIXTURE_RATE_LOSS -shared -fPIC -fvisibility=hidden $(LDFLAGS) -o $@ $<
+$(BUILD)/fixtures/state-noise.clap: fixtures/state.c | $(BUILD)/fixtures
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(CLAP_CFLAGS) -DFIXTURE_NOISE -shared -fPIC -fvisibility=hidden $(LDFLAGS) -o $@ $<
+$(BUILD)/fixtures-faulty/state-crash.clap: fixtures/state.c | $(BUILD)/fixtures-faulty
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(CLAP_CFLAGS) -DFIXTURE_CRASH_ON_LOAD -shared -fPIC -fvisibility=hidden $(LDFLAGS) -o $@ $<
 
 # an LV2 fixture is its bundle: the turtle copied beside the shared object it names
 $(BUILD)/fixtures/lv2/rt-safe.lv2/gain.so: fixtures/lv2-gain.c fixtures/rt-safe.lv2/manifest.ttl fixtures/rt-safe.lv2/gain.ttl
@@ -444,6 +463,13 @@ $(BUILD)/fixtures/lv2/host-faithfulness.lv2/host-faithfulness.so: fixtures/lv2-h
 		fixtures/host-faithfulness.lv2/manifest.ttl fixtures/host-faithfulness.lv2/host-faithfulness.ttl
 	mkdir -p $(@D)
 	cp fixtures/host-faithfulness.lv2/manifest.ttl fixtures/host-faithfulness.lv2/host-faithfulness.ttl $(@D)/
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LV2_CFLAGS) -shared -fPIC -fvisibility=hidden $(LDFLAGS) -o $@ $<
+
+# the LV2 state check's fixtures (src/lv2-state-restore.test.ts): lv2-state restores its trim, lv2-state-drops does not
+$(BUILD)/fixtures/lv2/state.lv2/state.so: fixtures/lv2-state.c \
+		fixtures/state.lv2/manifest.ttl fixtures/state.lv2/state.ttl
+	mkdir -p $(@D)
+	cp fixtures/state.lv2/manifest.ttl fixtures/state.lv2/state.ttl $(@D)/
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LV2_CFLAGS) -shared -fPIC -fvisibility=hidden $(LDFLAGS) -o $@ $<
 
 deps:

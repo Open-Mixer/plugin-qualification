@@ -7,7 +7,7 @@
  *   curve_reply <kind> <family> <rate> <points> <term> ...
  *
  * each term <role>[.<index>]=<value>[:<unit>][@<shape>], the value as param_get wrote it and the band shape already
- * resolved. Prints "resp 0 <count> <marks> <x>,<y> ..." (plugin-hostd-protocol's reply row count, marks, points: the
+ * resolved, a number: its enum omx_curve_shapes. Prints "resp 0 <count> <marks> <x>,<y> ..." (plugin-hostd-protocol's reply row count, marks, points: the
  * marks one word, each band a corrector planted as <freq>,<depth>,<q>,<origin> joined by ';', or PHD_WORD_NONE when
  * there is none; x to four significant digits, y to 0.01 dB, as the protocol page says) or "code <n>"; exit 2 for a
  * line it cannot read.
@@ -92,7 +92,9 @@ int main(int argc, char **argv)
         if (colon && (v = word(OMX_CURVE_UNIT_WORDS, OMX_CURVE_UNITS_COUNT, colon + 1,
                                at ? (size_t)(at - colon - 1) : strlen(colon + 1))) >= 0)
             u->unit = (enum omx_curve_units)v;
-        u->shape = at ? omx_curve_word(OMX_CURVE_SHAPE_WORDS, OMX_CURVE_SHAPES_COUNT, at + 1) : OMX_CURVE_NO_SHAPE;
+        u->shape = at ? (int)strtol(at + 1, &end, 10) : OMX_CURVE_NO_SHAPE;
+        if (at && (end == at + 1 || *end || u->shape < 0 || u->shape >= (int)OMX_CURVE_SHAPES_COUNT))
+            return 2;
         u->origin = OMX_CURVE_ORIGINS_USER;
     }
     rq.terms = t;

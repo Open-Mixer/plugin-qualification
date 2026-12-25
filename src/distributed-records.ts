@@ -21,6 +21,7 @@ import type { FileDigest, SyncItem, SyncOutcome, SyncPlugin } from "./qualify-sy
 import type { SuitabilityRating } from "./rating.js";
 import { writeFileWhole } from "./whole-file.js";
 import { probeOutcome } from "./probe-domain.js";
+import { ensure } from "./contract-check.js";
 
 /** Where a system's packages install the distributed records. */
 export const DISTRIBUTED_DIR_SYSTEM = "/usr/share/omx/qualification";
@@ -94,11 +95,21 @@ export interface DistributedRecord {
   readonly provenance: DistributedProvenance;
 }
 
-/** What the sync's own judgment would make of the record's verdict for the host, as `outcomeOf` reads a run. */
+/**
+ * The sync's outcome of a verdict for a host: the one mapping, read for a run the sync judged and for a stored record. A
+ * crash is `crashed`, measured or not: an unsuitable verdict of probe.crashed (the owner's ruling of 2026-12-10) and a record
+ * from before it, unknown, unmeasured, read the same.
+ * PRE: none. POST: `crashed` for probe.crashed; `hung` and `unmeasured` for an unmeasured verdict; `qualified` for suitable
+ * or conditional; `refused` for unsuitable; else `unmeasured`.
+ */
 export function outcomeOfVerdict(v: Pick<RecordVerdict, "measured" | "rating" | "deciding">): SyncOutcome {
-  if (!v.measured) return v.deciding === probeOutcome("probeCrashed") ? "crashed" : v.deciding === probeOutcome("probeTimeout") ? "hung" : "unmeasured";
-  if (v.rating === "suitable" || v.rating === "conditional") return "qualified";
-  return v.rating === "unsuitable" ? "refused" : "unmeasured";
+  const crashed = v.deciding === probeOutcome("probeCrashed");
+  const outcome: SyncOutcome = crashed ? "crashed"
+    : !v.measured ? (v.deciding === probeOutcome("probeTimeout") ? "hung" : "unmeasured")
+    : v.rating === "suitable" || v.rating === "conditional" ? "qualified"
+    : v.rating === "unsuitable" ? "refused" : "unmeasured";
+  ensure(crashed === (outcome === "crashed") && (outcome !== "qualified" || v.measured), "outcomeOfVerdict: crashed exactly for probe.crashed, qualified only for a measured verdict");
+  return outcome;
 }
 
 /** The cells a record's grid holds, by rate then quantum: where the set it came in was measured. */

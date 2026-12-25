@@ -26,14 +26,21 @@ writeFileSync(
 const net = require("node:net");
 const port = Number(process.argv[process.argv.indexOf("-p") + 1]);
 const seen = (process.env.LV2_PATH || "").split(":").includes(process.env.STAND_BUNDLES);
+// STAND_AGAIN: pin_accept answers 0 and no worker holds the plugin, as plugin-hostd does when the add it makes itself is
+// refused; the next add is answered with this code
+const again = process.env.STAND_AGAIN;
+let adds = 0;
+const held = () => again === undefined || (adds > 1 && Number(again) >= 0);
 net.createServer((c) => c.on("data", (d) => {
   const [cmd, uri] = d.toString().replace(/\\0$/, "").split(" ");
   if (cmd === "add") {
+    adds++;
+    if (again !== undefined && adds > 1) return c.write("resp " + again + "\\0");
     process.stderr.write("plugin-hostd: " + uri + ": no pin\\n");
     if (!seen) { process.stderr.write("plugin-hostd: " + uri + ": ${REASON}\\n"); return c.write("resp -509\\0"); }
     return c.write("resp 0\\0");
   }
-  if (cmd === "worker_list") return c.write("resp 1 w1:" + process.pid + ":lv2-clap:up:-:qualified:own:0\\0");
+  if (cmd === "worker_list") return c.write(held() ? "resp 1 w1:" + process.pid + ":lv2-clap:up:-:qualified:own:0\\0" : "resp 0\\0");
   c.write("resp 0\\0");
 })).listen(port, "127.0.0.1");
 `,
@@ -48,9 +55,9 @@ const URI = "https://hannesbraun.net/ns/lv2/airwindows/bassdrive";
 const CELL = { rate: 48000, quantum: 64 };
 const noJack = () => ({ name: "stand-in", alive: () => true, stop: () => {} });
 const runner = spawnedIsolatedRunner(noJack as unknown as Parameters<typeof spawnedIsolatedRunner>[0]);
-const sync = (lv2Dirs: string[]) =>
+const sync = (lv2Dirs: string[], stand: Record<string, string> = {}) =>
   isolatedEnv({
-    env: { ...process.env, PLUGIN_HOSTD: hostd, STAND_BUNDLES: BUNDLES, [ISOLATED_SIGNAL_TOOL_ENV]: signal, LV2_PATH: undefined },
+    env: { ...process.env, PLUGIN_HOSTD: hostd, STAND_BUNDLES: BUNDLES, ...stand, [ISOLATED_SIGNAL_TOOL_ENV]: signal, LV2_PATH: undefined },
     settings: { lv2Dirs, clapDirs: ["/usr/lib/clap"], budgetS: 5 },
   } as unknown as Parameters<typeof isolatedEnv>[0]);
 
@@ -63,5 +70,14 @@ describe("the isolated step under a stand-in plugin-hostd", () => {
   it("a refused add carries the daemon's reason, not its number alone", () => {
     const step = judgeIsolatedRun(runner(URI, CELL, sync(["/usr/lib/lv2"])));
     expect(step).toMatchObject({ result: ISOLATED_RESULT.refused, code: ISOLATED_CODE.notAdded, detail: `add answered -509: ${REASON}` });
+  });
+
+  // plugin-qualification#315: pin_accept answered 0, and the add plugin-hostd made for it had been refused unsaid
+  it.each([
+    ["no JACK client could be opened: nothing was learned about the plugin", "-201", { result: ISOLATED_RESULT.notRun }],
+    ["the plugin itself is refused: its code is the reason", "-509", { result: ISOLATED_RESULT.refused, code: ISOLATED_CODE.notAdded, detail: "add answered -509" }],
+    ["the second add takes: the step goes on", "0", { result: ISOLATED_RESULT.isolated }],
+  ])("accepted and held by no worker, %s", (_name, again, want) => {
+    expect(judgeIsolatedRun(runner(URI, CELL, sync([BUNDLES], { STAND_AGAIN: again })))).toMatchObject(want);
   });
 });

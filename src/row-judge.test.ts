@@ -84,9 +84,12 @@ function corpus(): Entry[] {
     for (const f of readdirSync(dir).filter((n) => n.endsWith(".qualification.json"))) {
       const record = JSON.parse(readFileSync(join(dir, f), "utf8")) as QualificationRecord;
       const text = readFileSync(join(dir, f.replace(".qualification.json", ".probe.json")), "utf8");
-      const probe = probeOf(JSON.parse(text));
+      // a record written before it carried probe.ends keeps no child's end, and a crash verdict reads only what a record
+      // keeps (probe-crash.ts): the probe output as that record keeps it has no ends either
+      const kept = record.probe.ends === undefined ? { ...JSON.parse(text), steps: [] } : JSON.parse(text);
+      const probe = probeOf(kept);
       out.push({ name: f, record, probe });
-      const doc = enriched(JSON.parse(text));
+      const doc = enriched(kept);
       const variant = probeOf(doc);
       out.push({ name: `${f} (every figure set)`, record: { ...record, ...rebuilt(variant, record) }, probe: variant });
     }

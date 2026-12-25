@@ -339,11 +339,12 @@ describe("qualifyTargets: a pass over the targets", () => {
     expect(calls).toEqual([]);
   });
 
-  it("a run that crashed is a verdict of unknown, unmeasured, with the run's outcome, and its document is kept", () => {
+  it("a run that crashed is a verdict of unsuitable, measured, deciding probe.crashed, and its document is kept", () => {
+    // a crash is a verdict, never unknown (the owner's ruling of 2026-12-10, crash-verdict.test.ts)
     const { run } = runner(() => fixtureText("plugin-crash"), 1);
     const pass = qualifyTargets([LV2], { rates: [48000], run, env: {}, profiles: [OPENMIXER_CONSOLE_PROFILE], admissions: HOSTS_ADMIT });
     expect(pass.failures).toEqual([]);
-    expect(pass.verdicts).toEqual([{ uri: LV2.uri, host: "openmixer-console", measured: false, rating: "unknown", qualified: false, deciding: "probe.crashed" }]);
+    expect(pass.verdicts).toEqual([{ uri: LV2.uri, host: "openmixer-console", measured: true, rating: "unsuitable", qualified: false, deciding: "probe.crashed" }]);
     expect(pass.runs).toHaveLength(1);
   });
 });

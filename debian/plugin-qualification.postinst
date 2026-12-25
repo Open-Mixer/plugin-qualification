@@ -3,10 +3,12 @@ set -e
 
 #DEBHELPER#
 
-# the path unit is armed once the package is configured: it runs nothing until a plugin directory changes, and
-# then the service waits for a minute of quiet before it sweeps
+# both are armed once the package is configured, and neither runs a sweep now: the path unit waits for a plugin
+# directory to change and the service then for a minute of quiet; the timer's first run is five minutes after this start.
+# The reload first: systemd may still hold the timer of the version before, whose first run was counted from the boot
 if [ "$1" = "configure" ] && [ -d /run/systemd/system ]; then
-	deb-systemd-invoke start plugin-qualify-sync.path >/dev/null || true
+	systemctl --system daemon-reload >/dev/null || true
+	deb-systemd-invoke start plugin-qualify-sync.path plugin-qualify-sync.timer >/dev/null || true
 fi
 
 # the quick-check runner, a user service: enabled for every user, started with each user's next session

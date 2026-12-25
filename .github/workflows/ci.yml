@@ -106,8 +106,8 @@ jobs:
 
       # the system python3, with python3-pytest from install-scanners
       - name: Python tools
-        # the qualification domain this tree ships (contract.d/qualification), read before any installed copy: the first
-        # release of plugin-qualification-contract has no installed copy to read
+        # the domains this tree ships (contract.d/qualification, contract.d/machine), read before any installed copy: the
+        # first release that ships one has no installed copy to read
         env:
           OMX_CONTRACT_PATH: ${{ github.workspace }}/contract.d
         run: pnpm test:py
@@ -119,7 +119,7 @@ jobs:
           node packaging/check-tarball.mjs "$RUNNER_TEMP"/pack/openmixer-plugin-qualification-*.tgz
 
   contract:
-    name: the qualification domain, its words and catalogs
+    name: the qualification and machine domains, their words and catalogs
     runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || vars.OMX_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 10
     container:
@@ -140,18 +140,18 @@ jobs:
           devel-channel: ${{ ((startsWith(github.event_name, 'pull_request') && github.base_ref == 'devel') || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main')) && vars.OMX_DEVEL_CHANNEL || '' }}
           # and the wave's base wave below it, above staging: what the wave does not rebuild comes from there (.github#337)
           devel-base: ${{ ((startsWith(github.event_name, 'pull_request') && github.base_ref == 'devel') || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main')) && vars.OMX_DEVEL_BASE || '' }}
-      # plugin-qualification-contract's domain (tests/contract/): installed by omx-contract-devel's installer, validated
-      # beside the domains it names (the pin domain, plugin-hostd-protocol-contract's; lv2 and clap, plugin-db-contract's
+      # plugin-qualification-contract's domains (tests/contract/): installed by omx-contract-devel's installer, validated
+      # beside the domains they name (the pin domain, plugin-hostd-protocol-contract's; lv2 and clap, plugin-db-contract's
       # and omx-clap-contract's) under omx-contract-data's schema
       - run: dnf install -y --setopt=install_weak_deps=False python3-pytest omx-contract-devel omx-contract-data plugin-hostd-protocol-contract plugin-db-contract omx-clap-contract
-      - name: The qualification domain installs and holds its words and catalogs
+      - name: The domains install and hold their words and catalogs
         run: |
           set -euo pipefail
           make check-contract
 
-  # the test files of .github/container-tests.txt: they need plugin-hostd 0.21.0 and its contract package as system packages (the
-  # qualification domain, describe) and omx-contract 3.20.2 and the qualification store's commands, which the channel serves for Fedora 45;
-  # the build and test job above leaves them out
+  # the test files of .github/container-tests.txt: they need plugin-hostd 0.21.0 and its contract package as system packages
+  # (describe), this package's own domains installed, and omx-contract 3.20.2 and the qualification store's commands, which
+  # the channel serves for Fedora 45; the build and test job above leaves them out
   container-tests:
     name: tests that need omx-contract and the store's commands installed
     runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || vars.OMX_RUNNER || 'ubuntu-latest' }}
@@ -171,19 +171,30 @@ jobs:
           devel-base: ${{ ((startsWith(github.event_name, 'pull_request') && github.base_ref == 'devel') || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main')) && vars.OMX_DEVEL_BASE || '' }}
       # nodejs-plugin-hostd-protocol: the identity codec src/hosting-suitability.ts re-exports (tools/link-installed.mjs)
       - run: dnf install -y --setopt=install_weak_deps=False omx-contract omx-contract-devel omx-contract-data plugin-hostd-contract plugin-hostd nodejs-plugin-hostd-protocol
+
+      # no domain's word list is written again (omx-contract docs/restated-words.md): every
+      # words item of the house vocabulary, installed beside omx-contract (each *-contract package of the channel). The
+      # restatements this tree held when the gate came are named on every run and only go down (--known); --sabotage
+      # plants a copy of an item in a scratch file, which must be seen
+      - name: restated-words over every words item, exactly --known
+        run: |
+          set -euo pipefail
+          git config --global --add safe.directory "$PWD"
+          dnf install -y --setopt=install_weak_deps=False omx-contract $(dnf repoquery -q --available --qf '%{name}\n' '*-contract' | sort -u)
+          omx-contract restated-words . --all --known 40 --sabotage --contract-dir /usr/share/omx-contract/contract.d
       # the store's reader and writer, and the contract packages whose domains the writer checks a record's words against
       - run: >-
           dnf install -y --setopt=install_weak_deps=False
           plugin-qualification-db plugin-qualification-db-write
           plugin-hostd-contract plugin-db-contract omx-clap-contract omx-dsp-contract
-      # the qualification domain is this package's (plugin-qualification-contract, packaging/deps.txt moved:): installed from
-      # this tree at the installed place, over the copy plugin-hostd-contract shipped below 0.26.0, so the tests read the
-      # domain this release ships
-      - name: The qualification domain this package ships
+      # the domains qualification and machine are this package's (plugin-qualification-contract, packaging/deps.txt moved:):
+      # installed from this tree at the installed place, over the copies an older package put there, so the tests read the
+      # domains this release ships
+      - name: The domains this package ships
         run: |
           dir="$(pkg-config --variable=contractdir omx-contract-domain 2>/dev/null || true)"
           [ -n "$dir" ] || dir=/usr/share/omx-contract/contract.d
-          rm -rf "$dir/qualification"
+          rm -rf "$dir/qualification" "$dir/machine"
           make install-contract CONTRACTDIR="$dir"
       # the installed contract directory, qualification domain included: a writable copy the store contract tests use
       - name: The store commands' contract directory
@@ -204,6 +215,8 @@ jobs:
       - run: make link-packaged PREFIX=/usr
       - name: The generated rates are omx-dsp's
         run: node tools/gen-dsp-rates.mjs --check
+      - name: The generated host extensions are omx-clap's
+        run: node tools/gen-host-extensions.mjs --check
       - name: Run them
         env:
           OMX_CONTAINER_TESTS: '1'
@@ -278,6 +291,10 @@ jobs:
       gate: tools/catalogs-gate.sh
       # the codes are a bare item file: the gate script hands translate a vocabulary holding it, for a language too
       fill-command: tools/catalogs-gate.sh
+      # omx-contract-devel for its pkg-config file, as the catalogs job above installs it: the langpacks step finds the
+      # renames table by `pkg-config --variable=clidir omx-contract`, and with none it holds the spec and debian/control
+      # to packs with no upgrade path, which they are not
+      packages: omx-contract-devel
     secrets: inherit
 
   # the RPM and the DEB are built, linted and assembled into unsigned trees; nothing is published
@@ -330,3 +347,12 @@ jobs:
       - uses: ./.github/actions/install-hostd-curves
       - name: The curves of the real plugins in the installed daemon
         run: make test-hostd-curves
+
+  # every site that writes the version, listed once in version-sites.txt (the list ops devel-bump.py raises)
+  version-sites:
+    name: the version agrees everywhere it is written
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Open-Mixer/.github/.github/actions/version-sites@openmixer-v1

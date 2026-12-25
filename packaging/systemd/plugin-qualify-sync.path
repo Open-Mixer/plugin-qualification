@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # A plugin installed into one of these directories is qualified soon after: the service waits for a minute of
-# quiet first. The standard folders are named here; the other folders plugin-hostd searches (plugin-hostd
+# quiet first. The declared system folders (plugin-hostd-protocol's domain search-paths) are written in before Unit= at
+# build (packaging/watch-lists.mjs --path-unit); the other folders plugin-hostd searches (plugin-hostd
 # --search-path -c <hostd_conf>) are written into a drop-in by plugin-qualify-sync-generator at boot and at every daemon-reload.
 # This unit is inotify on the named folder, not on the bundles inside it: a bundle's files replaced in place
 # (an upgrade) is not a change of the folder, so it is not seen here. A packaged plugin is still caught at once
@@ -11,11 +12,6 @@ Description=Qualify plugins as they are installed
 Documentation=man:plugin-qualify-sync(1)
 
 [Path]
-PathChanged=/usr/lib/lv2
-PathChanged=/usr/lib64/lv2
-PathChanged=/usr/local/lib/lv2
-PathChanged=/usr/lib/clap
-PathChanged=/usr/lib64/clap
 Unit=plugin-qualify-sync.service
 
 [Install]

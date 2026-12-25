@@ -15,6 +15,8 @@ import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
 
 import type { PluginLoader, PluginTarget } from "./loader.js";
+import { ensure } from "./contract-check.js";
+import { declaredSearchPath, inHome } from "./search-paths-domain.js";
 
 const URI_SHAPE = /^[A-Za-z][A-Za-z0-9+.-]*:\S+$/;
 
@@ -247,17 +249,17 @@ export const lv2Loader: PluginLoader = {
   },
 };
 
-/** lilv's default LV2 search path, used when `LV2_PATH` is unset. */
-const LV2_DEFAULT_DIRS = [".lv2", "/usr/lib/lv2", "/usr/lib64/lv2", "/usr/local/lib/lv2", "/usr/local/lib64/lv2"];
-
 /**
- * Every `.lv2` bundle directly under the LV2 search path (`LV2_PATH`, else lilv's defaults). An
+ * Every `.lv2` bundle directly under the LV2 search path (`LV2_PATH`, else the declared default list: the domain search-paths). An
  * absent directory holds none; any other fs error propagates for the caller to name. A bundle is
  * a directory holding `manifest.ttl`: a dangling `.lv2` symlink or a plain `.lv2` file is not one.
+ * PRE: `home` is an absolute directory.
+ * POST: the bundles' absolute paths, each ending in `.lv2`; a domain that cannot be read throws its SearchPathsDomainError.
  */
 export function lv2BundlesOnPath(env: Readonly<Record<string, string | undefined>>, home: string = homedir()): string[] {
+  if (!home.startsWith("/")) throw new TypeError(`lv2BundlesOnPath: home ${home} is not absolute`);
   const named = (env["LV2_PATH"] ?? "").split(":").filter((d) => d !== "");
-  const dirs = named.length > 0 ? named : LV2_DEFAULT_DIRS.map((d) => (d.startsWith("/") ? d : join(home, d)));
+  const dirs = named.length > 0 ? named : declaredSearchPath("lv2").map((d) => inHome(d, home));
   const bundles: string[] = [];
   for (const dir of new Set(dirs.map((d) => resolve(d)))) {
     let names: string[];
@@ -280,5 +282,6 @@ export function lv2BundlesOnPath(env: Readonly<Record<string, string | undefined
       if (isBundle) bundles.push(path);
     }
   }
+  ensure(bundles.every((b) => b.endsWith(".lv2")), "lv2BundlesOnPath: every bundle a .lv2 directory");
   return bundles;
 }

@@ -15,8 +15,10 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
+import { render, watchedFolders } from "../packaging/watch-lists.mjs";
 
-import { startPrivateJack, type PrivateJack } from "./qualify-adapter-pass.js";
+import { SERVER_STOP_MS, startPrivateJack, type PrivateJack } from "./qualify-adapter-pass.js";
+import { ISOLATED_WINDOW_MS } from "./qualify-isolated.js";
 import { launchDaemon, startDaemon, type RunningDaemon } from "./hostd-daemon.support.js";
 import { manifestPlugins } from "./lv2-loader.js";
 import { parsePinLine } from "./pins-file.js";
@@ -187,11 +189,14 @@ describe("the units the packages ship", () => {
   });
 
   it("the timer is wanted by timers.target and the path unit by paths.target, and both start the service", () => {
-    expect(unit("plugin-qualify-sync.timer")).toMatch(/OnBootSec=\S+[\s\S]*Unit=plugin-qualify-sync\.service[\s\S]*WantedBy=timers\.target/);
+    expect(unit("plugin-qualify-sync.timer")).toMatch(/OnActiveSec=\S+[\s\S]*Unit=plugin-qualify-sync\.service[\s\S]*WantedBy=timers\.target/);
     expect(unit("plugin-qualify-sync.path")).toMatch(/Unit=plugin-qualify-sync\.service[\s\S]*WantedBy=paths\.target/);
-    // OnUnitInactiveSec is a rescan on top of the first-boot run: an upgrade of an unpackaged bundle in place is
+    // The first run is counted from the timer's own start, which is the boot or, on a fresh install, the package's start of
+    // it. No OnBootSec: past at the install's start, it fires inside the transaction or never, by systemd's version.
+    // OnUnitInactiveSec is a rescan on top of that first run: an upgrade of an unpackaged bundle in place is
     // not a change of the watched folder the path unit sees, so only this periodic run notices it (plugin-qualification#178).
-    expect(unit("plugin-qualify-sync.timer")).toMatch(/^OnBootSec=2min$/m);
+    expect(unit("plugin-qualify-sync.timer")).toMatch(/^OnActiveSec=5min$/m);
+    expect(unit("plugin-qualify-sync.timer")).not.toMatch(/^On(Boot|Startup)Sec=/m);
     expect(unit("plugin-qualify-sync.timer")).toMatch(/^OnUnitInactiveSec=15min$/m);
     expect(unit("80-plugin-qualify.preset").split("\n").filter((l) => l.startsWith("enable "))).toEqual([
       "enable plugin-qualify-sync.timer",
@@ -199,9 +204,44 @@ describe("the units the packages ship", () => {
     ]);
   });
 
-  it("the path unit watches the standard plugin directories; the others plugin-hostd searches come from its --search-path", () => {
-    const watched = [...unit("plugin-qualify-sync.path").matchAll(/^PathChanged=(.*)$/gm)].map((m) => m[1]);
-    for (const dir of ["/usr/lib/lv2", "/usr/lib64/lv2", "/usr/local/lib/lv2", "/usr/lib/clap", "/usr/lib64/clap"]) expect(watched).toContain(dir);
+  // the packages' own scriptlets, run over commands that only write down how they were called
+  const installCalls = (scriptlet: string, args: string[], disabled = ""): string[] => {
+    const dir = mkdtempSync(join(tmpdir(), "qualify-install-"));
+    try {
+      for (const cmd of ["systemctl", "deb-systemd-invoke"]) {
+        writeFileSync(join(dir, cmd), `#!/bin/sh\necho "${cmd} $*" >> "${dir}/calls"\ncase "$*" in *is-enabled*"${disabled || "nothing"}"*) exit 1 ;; esac\n`, { mode: 0o755 });
+      }
+      writeFileSync(join(dir, "calls"), "");
+      const r = spawnSync("/bin/sh", ["-c", scriptlet.replaceAll("/run/systemd/system", dir), "scriptlet", ...args], { encoding: "utf8", env: { PATH: `${dir}:/usr/bin:/bin` } });
+      expect(r.stderr).toBe("");
+      expect(r.status).toBe(0);
+      return readFileSync(join(dir, "calls"), "utf8").split("\n").filter((l) => /start|daemon-reload/.test(l));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  // the reload comes first: the manager may still hold the timer of the version before, whose OnBootSec is
+  // past at this start; the service is never started, so no sweep runs inside the package transaction
+  it("the DEB's install starts the timer and the path unit, never the sync: records come with no reboot", () => {
+    const postinst = readFileSync(join(PKG, "debian", "plugin-qualification.postinst"), "utf8");
+    expect(installCalls(postinst, ["configure", ""])).toEqual([
+      "systemctl --system daemon-reload",
+      "deb-systemd-invoke start plugin-qualify-sync.path plugin-qualify-sync.timer",
+    ]);
+  });
+
+  it("the RPM's install does the same, for each unit the administrator has not disabled", () => {
+    const spec = readFileSync(join(PKG, "packaging", "plugin-qualification.spec"), "utf8");
+    const posttrans = /^%posttrans\n([\s\S]*?)^%/m.exec(spec)![1]!;
+    const start = (unit: string): string => `systemctl start ${unit}`;
+    expect(installCalls(posttrans, [])).toEqual(["systemctl daemon-reload", start("plugin-qualify-sync.path"), start("plugin-qualify-sync.timer")]);
+    expect(installCalls(posttrans, [], "plugin-qualify-sync.timer")).toEqual(["systemctl daemon-reload", start("plugin-qualify-sync.path")]);
+  });
+
+  it("the path unit watches the declared system folders, written at build; the others plugin-hostd searches come from its --search-path", () => {
+    const built = render(["--path-unit", join(PKG, "packaging", "systemd", "plugin-qualify-sync.path")]);
+    const watched = [...built.matchAll(/^PathChanged=(.*)$/gm)].map((m) => m[1]);
+    expect(watched).toEqual(watchedFolders());
   });
 
   it("the settings file names only settings", () => {
@@ -303,6 +343,18 @@ describe("a file the sync writes whole", () => {
 
 // --- the sweep over the fixtures ----------------------------------------------------------------------------------
 
+/** The budget the sweep below runs under, in seconds. */
+const SWEEP_BUDGET_S = 4;
+// The parts of the hanger's own time (its entry's seconds), each measured on a desktop host (strace and spawn timestamps
+// over ten sweeps): its budgeted runs, one per grid cell and one more, each ended at most 0.034 s past the budget;
+// the isolated step, its window plus the private server's start and the step's host, nested sync and teardown (at
+// most 6.7 s); the stop of that server, which waits for a TERM up to SERVER_STOP_MS (jackd took 6.0 s in six sweeps
+// of ten: it sees the step's killed host only at its next client check, 5 s apart); and the scan before the runs and
+// the store after them (1.2 s).
+const RUN_END_ALLOWANCE_S = 0.1;
+const ISOLATED_START_ALLOWANCE_S = 7;
+const SCAN_STORE_ALLOWANCE_S = 1.5;
+
 /** The machine the sweep runs on: a CLAP directory, an LV2 one, and where its outputs go. */
 function machine(): { root: string; clap: string; lv2: string; out: string; flags: () => string[] } {
   const root = mkdtempSync(join(scratch, "machine-"));
@@ -322,7 +374,7 @@ function machine(): { root: string; clap: string; lv2: string; out: string; flag
     flags: () => [
       "--config", "/dev/null", "--clap-path", clap, "--lv2-path", lv2, "--lv2-extra", "",
       "--descriptor-dir", join(out, "descriptors"), "--state-file", join(out, "state.json"),
-      "--grid-hosts", "--budget-s", "4",
+      "--grid-hosts", "--budget-s", String(SWEEP_BUDGET_S),
     ],
   };
 }
@@ -331,7 +383,6 @@ interface SyncRun {
   readonly status: number | null;
   readonly summary: Record<string, number>;
   readonly stderr: string;
-  readonly ms: number;
 }
 
 // an LV2 plugin is admitted under omx-clap-host, which needs a JACK server; a run with none stops by name ("no JACK server"),
@@ -359,18 +410,38 @@ function standInEnv(argv: readonly string[]): Record<string, string> {
 const storedRecords = (out: string): { uri: string; offer: string; record: Record<string, any> }[] => (JSON.parse(readFileSync(join(out, "store.json"), "utf8")) as { user: { uri: string; offer: string; record: Record<string, any> }[] }).user;
 
 /** The entry point as the service runs it, and its summary line read back into numbers. */
+/**
+ * A `flock` in front of the real one that writes down how long each step waited for its turn (src/private-server-lock.ts):
+ * the other test files run steps on private servers at the same moment, and that wait is not the plugin's time.
+ */
+const WAITS = join(scratch, "waits");
+const WAIT_BIN = mkdtempSync(join(scratch, "bin-"));
+writeFileSync(WAITS, "");
+writeFileSync(
+  join(WAIT_BIN, "flock"),
+  `#!/bin/sh
+PATH=\${PATH#*:}
+# the sync's own lock on its state file goes to the real one as it is
+[ "$1" = --no-fork ] || exec flock "$@"
+asked=$(date +%s%N)
+options="$1 $2 $3 $4 $5 $6"; shift 6
+exec flock $options sh -c 'echo $(($(date +%s%N) - $0)) >> ${WAITS}; exec "$@"' "$asked" "$@"
+`,
+);
+chmodSync(join(WAIT_BIN, "flock"), 0o755);
+const waitedS = (): number => readFileSync(WAITS, "utf8").split("\n").filter(Boolean).reduce((n, x) => n + Number(x) / 1e9, 0);
+
 function sync(flags: readonly string[]): SyncRun {
-  const started = Date.now();
   const jack = sweepJackName();
   const { argv, lv2, clap } = splitPathFlags(flags);
   const hostd = join(mkdtempSync(join(scratch, "hostd-")), "plugin-hostd");
   writeFileSync(hostd, `#!/bin/sh\n${searchPathClause(lv2, clap)}\n${HOSTD === undefined ? "exit 127" : `exec ${JSON.stringify(HOSTD)} "$@"`}\n`);
   chmodSync(hostd, 0o755);
   // the sync fills plugin-db's store (#73): a store of the run's own, never the store of whoever runs the tests
-  const r = spawnSync(process.execPath, [SYNC, ...argv], { encoding: "utf8", env: { ...process.env, PLUGIN_HOSTD: hostd, PLUGIN_DB_STORE: mkdtempSync(join(scratch, "plugin-db-")), ...standInEnv(argv), ...(RUNNER === undefined ? {} : { OMX_PROBE_RUNNER: RUNNER }), ...(jack === undefined ? {} : { JACK_DEFAULT_SERVER: jack, JACK_NO_START_SERVER: "1" }) } });
+  const r = spawnSync(process.execPath, [SYNC, ...argv], { encoding: "utf8", env: { ...process.env, PATH: `${WAIT_BIN}:${process.env["PATH"] ?? ""}`, PLUGIN_HOSTD: hostd, PLUGIN_DB_STORE: mkdtempSync(join(scratch, "plugin-db-")), ...standInEnv(argv), ...(RUNNER === undefined ? {} : { OMX_PROBE_RUNNER: RUNNER }), ...(jack === undefined ? {} : { JACK_DEFAULT_SERVER: jack, JACK_NO_START_SERVER: "1" }) } });
   const summary: Record<string, number> = {};
   for (const m of r.stdout.matchAll(/(qualified|skipped|refused|crashed|hung|unmeasured) (\d+)/g)) summary[m[1]!] = Number(m[2]);
-  return { status: r.status, summary, stderr: r.stderr, ms: Date.now() - started };
+  return { status: r.status, summary, stderr: r.stderr };
 }
 
 const pinsOf = (out: string): ReturnType<typeof parsePinLine>[] => statePins(join(out, "state.json"));
@@ -382,12 +453,11 @@ describe("a sweep over a good CLAP, one that crashes at load, one that hangs and
   let m: ReturnType<typeof machine>;
   needs(tools, "processes all four: the crasher and the hanger are recorded as such, and the other two qualify", () => {
     m = machine();
+    const waitedBefore = waitedS();
     const r = sync(m.flags());
+    const waited = waitedS() - waitedBefore;
     expect(r.status, r.stderr).toBe(0);
     expect(r.summary).toEqual({ qualified: 2, skipped: 0, refused: 0, crashed: 1, hung: 1, unmeasured: 0 });
-    // the hanger was ended at its budget, not at the runner's own default; its isolated step adds a private server's start
-    // and stop and one more budget (about 8 s on CI: 26 s before the step, 34 s with it)
-    expect(r.ms).toBeLessThan(45_000);
     const state = JSON.parse(readFileSync(join(m.out, "state.json"), "utf8")) as SyncState;
     const outcome = (key: string) => state.entries[key]?.plugins.map((p) => [p.outcome, p.code]);
     expect(outcome(clapAddress(join(m.clap, "crashes-at-load.clap")))).toEqual([["crashed", "qualify.sync.scan-crashed"]]);
@@ -407,6 +477,14 @@ describe("a sweep over a good CLAP, one that crashes at load, one that hangs and
     expect(judged.filter((j) => j.probe.outcome === "probe.timeout").flatMap((j) => j.run.steps.map((x: { step: string }) => x.step))).toContain("isolated");
     // it was made and spun in process(): no slow-load run, which only a load that never ended takes (#245)
     expect(judged.filter((j) => j.probe.outcome === "probe.timeout").flatMap((j) => j.run.steps.map((x: { step: string }) => x.step))).not.toContain("slow-load");
+    // the hanger was ended at the sweep's budget, never at the default one, read in the sweep's own clock (its entry's
+    // seconds, not the run's wall time, which measures a loaded host); one wait at the default budget is past the bound
+    const hanger = judged.find((j) => j.probe.outcome === "probe.timeout")!;
+    const hangBoundS = (hanger.measurements.grid.length + 1) * (SWEEP_BUDGET_S + RUN_END_ALLOWANCE_S) + ISOLATED_WINDOW_MS / 1000 + ISOLATED_START_ALLOWANCE_S + SERVER_STOP_MS / 1000 + SCAN_STORE_ALLOWANCE_S;
+    expect(hangBoundS).toBeLessThan(Number(SYNC_SETTINGS.find((s) => s.key === "budget_s")?.default));
+    // less the turns its isolated step waited for; the step went through the lock, so there is a wait to read
+    expect(waited).toBeGreaterThan(0);
+    expect(state.entries[clapAddress(join(m.clap, "hangs.clap"))]!.seconds - waited).toBeLessThan(hangBoundS);
     const good = storedRecords(m.out).find((r) => r.uri === GOOD_ID)!.record;
     expect(good.notMeasured).toEqual([{ dimension: "stability", code: "hosting.stability.unsoaked" }]);
     expect(good.verdicts[0].rating).toBe("suitable");
@@ -547,13 +625,16 @@ describe("the lock", () => {
   /**
    * A run recorded as it begins and ends, on one clock. `begun` resolves when the run logs that it begins, which it
    * does under the lock: a run started after it is known to find the lock held, whatever the host's load (#95).
+   * It ends for the test after its lock is released, when a run that waited may have begun already: whether the first had
+   * finished is read from `stateAtBegin`, the state file there when a run begins, which a run writes under the lock.
    */
-  function traced(settings: SyncSettings, name: string, events: string[], options: { wait?: boolean } = {}): { done: Promise<unknown>; begun: Promise<void> } {
+  function traced(settings: SyncSettings, name: string, events: string[], options: { wait?: boolean } = {}, stateAtBegin: boolean[] = []): { done: Promise<unknown>; begun: Promise<void> } {
     let begin!: () => void;
     const begun = new Promise<void>((r) => (begin = r));
     const log = (line: string): void => {
       if (line !== "sync run begins") return;
       events.push(`${name} begins`);
+      stateAtBegin.push(existsSync(settings.stateFile));
       begin();
     };
     const done = runSync(settings, { ...options, qualificationStore: own(), log }).then((r) => {
@@ -584,12 +665,14 @@ describe("the lock", () => {
     const settings = lockedSettings("1");
     const events: string[] = [];
     const hold = holdOpen(settings);
-    const a = traced(settings, "a", events);
+    const stateAtBegin: boolean[] = [];
+    const a = traced(settings, "a", events, {}, stateAtBegin);
     await a.begun;
-    const b = traced(settings, "b", events);
+    const b = traced(settings, "b", events, {}, stateAtBegin);
     hold.release();
     await Promise.all([a.done, b.done]);
-    expect(events).toEqual(["a begins", "a ends", "b begins", "b ends"]);
+    expect(events.filter((e) => e.endsWith("begins"))).toEqual(["a begins", "b begins"]);
+    expect(stateAtBegin, "b begins once a, which found no state, has written its own").toEqual([false, true]);
   });
 
   it("--no-wait returns at once, and the holder runs once more at its end", async () => {

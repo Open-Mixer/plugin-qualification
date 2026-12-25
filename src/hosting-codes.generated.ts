@@ -8,6 +8,22 @@
 
 /** omx-clap's hosting codes, by key: every `HOSTING_<DIMENSION>_CODES` table, flattened. */
 export const HOSTING_CODE = Object.freeze({
+  "behaviourHeld": "hosting.behaviour.held",
+  "behaviourSilent": "hosting.behaviour.silent",
+  "behaviourSilentInReference": "hosting.behaviour.silent-in-reference",
+  "behaviourNotPassedThrough": "hosting.behaviour.not-passed-through",
+  "behaviourMidiNone": "hosting.behaviour.midi-none",
+  "behaviourMidiTiming": "hosting.behaviour.midi-timing",
+  "behaviourMidiRunaway": "hosting.behaviour.midi-runaway",
+  "behaviourUnstable": "hosting.behaviour.unstable",
+  "behaviourOutOfBounds": "hosting.behaviour.out-of-bounds",
+  "behaviourContentLost": "hosting.behaviour.content-lost",
+  "behaviourContentAbsolutePath": "hosting.behaviour.content-absolute-path",
+  "behaviourContentPathUnmapped": "hosting.behaviour.content-path-unmapped",
+  "behaviourStateLost": "hosting.behaviour.state-lost",
+  "behaviourCrashedInStep": "hosting.behaviour.crashed-in-step",
+  "behaviourLoadFailed": "hosting.behaviour.load-failed",
+  "behaviourRefusedByHost": "hosting.behaviour.refused-by-host",
   "clapExtensionsNotCovered": "hosting.clap.extensions-not-covered",
   "clapFormatNotHosted": "hosting.clap.format-not-hosted",
   "clapHeadlessFailed": "hosting.clap.headless-failed",

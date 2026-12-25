@@ -5,7 +5,8 @@
  * shipped four, the lists they cite, and the reader a project's own profile file goes through —
  * which refuses a missing or mistyped field rather than filling in a host it was not told about.
  */
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
@@ -23,6 +24,7 @@ import {
   shippedHostProfile,
 } from "./host-profiles.js";
 import * as hosting from "./hosting-suitability.js";
+import { declaredHostExtensions, hostExtensionsFile, omxClapDomainFile, OmxClapDomainError, OUT } from "../tools/gen-host-extensions.mjs";
 import { HOST_BUDGETS } from "./qualify-declarations.js";
 
 describe("the shipped profiles", () => {
@@ -119,43 +121,62 @@ describe("OMX_INPROCESS_FEATURES against omx-clap's own header", () => {
 });
 
 describe("omx-clap-host's profile", () => {
-  // omx-clap's own tree: the deps checkout `make -C native deps` fetches (CI), else the installed header
-  const PKG = join(dirname(fileURLToPath(import.meta.url)), "..");
-  const DEPS = join(PKG, "native", "deps", "omx-clap-core", "src");
-  const HEADER = [join(DEPS, "clap_host_extensions.h"), "/usr/include/omx-clap-host/clap_host_extensions.h"].find((p) => existsSync(p));
-  const EFFECTS = join(DEPS, "effects.c");
-
   it("is the console's extensions plus the three omx-clap-host configures, instruments fed", () => {
     expect(OMX_CLAP_HOST_PROFILE.clapExtensions).toEqual([...OMX_CLAP_HOST_EXTENSIONS, ...OMX_CLAP_HOST_CONFIGURED_EXTENSIONS]);
     expect(OMX_CLAP_HOST_PROFILE).toMatchObject({ instruments: true, latency: "uncompensated", isolation: "shared-process" });
     expect(OMX_CLAP_HOST_PROFILE.cost).toBe(HOST_BUDGETS["omx-clap-host"]);
   });
+});
 
-  it("holds the library's host extensions as omx-clap's clap_host_extensions.h lists them", (ctx) => {
-    if (HEADER === undefined) {
-      if (process.env["CI"]) throw new Error("no clap_host_extensions.h: CI fetches it with make -C native deps");
-      return ctx.skip("no clap_host_extensions.h: make -C native deps, or install omx-clap-devel");
-    }
-    const init = /#define\s+CLAP_HOST_EXTENSIONS_INIT\s*\{([^}]*)\}/.exec(readFileSync(HEADER, "utf8"));
-    expect(init, HEADER).not.toBeNull();
-    const listed = [...init![1]!.matchAll(/"([^"]+)"/g)].map((m) => m[1]);
-    expect(listed).toEqual(OMX_CLAP_HOST_EXTENSIONS);
+// CSD-07: the lists were a hand mirror of omx-clap's header, held equal by a test that read a checkout of omx-clap. They
+// are read from omx-clap's item OMX_CLAP_HOST_EXTENSIONS, the one omx-clap renders its header from: the test reads the
+// same item, and an item of another shape, or none, is refused by name rather than answered with a list of this package's.
+describe("the CLAP host extensions are omx-clap's declared item, read", () => {
+  it("offered and configured are the domain's lists, in order", () => {
+    const declared = declaredHostExtensions();
+    expect(OMX_CLAP_HOST_EXTENSIONS).toEqual(declared.offered);
+    expect(OMX_CLAP_HOST_CONFIGURED_EXTENSIONS).toEqual(declared.configured);
+    expect(OMX_CLAP_HOST_EXTENSIONS.length, "positive control: the library offers its extensions").toBeGreaterThan(3);
+    expect(OMX_CLAP_HOST_EXTENSIONS).toContain("clap.params");
+    expect(OMX_CLAP_HOST_EXTENSIONS).not.toContain("clap.gui");
   });
 
-  it("holds the three configured ones as omx-clap-host's configure_core turns them on", (ctx) => {
-    if (!existsSync(EFFECTS)) {
-      if (process.env["CI"]) throw new Error("no omx-clap checkout: CI fetches it with make -C native deps");
-      return ctx.skip("no omx-clap checkout: make -C native deps");
+  it("hostExtensionsFile writes every id of both lists, the committed file is its text, and an empty list is refused", () => {
+    const text = hostExtensionsFile(declaredHostExtensions());
+    expect(readFileSync(OUT, "utf8")).toBe(text);
+    const other = hostExtensionsFile({ offered: ["clap.a", "clap.b/2"], configured: ["clap.c"] });
+    for (const id of ["clap.a", "clap.b/2", "clap.c"]) expect(other).toContain(`"${id}"`);
+    expect(() => hostExtensionsFile({ offered: [], configured: ["clap.c"] })).toThrow(/two lists/);
+  });
+
+  it("a changed item is read as changed, and a missing or misshapen one is refused by name", () => {
+    const dir = mkdtempSync(join(tmpdir(), "omx-clap-domain-"));
+    try {
+      const doc = JSON.parse(readFileSync(omxClapDomainFile(), "utf8"));
+      doc.components.schemas.OMX_CLAP_HOST_EXTENSIONS["x-value"].offered.push("clap.gui");
+      const changed = join(dir, "changed.json");
+      writeFileSync(changed, JSON.stringify(doc));
+      expect(declaredHostExtensions(changed).offered).toEqual([...OMX_CLAP_HOST_EXTENSIONS, "clap.gui"]);
+      expect(() => declaredHostExtensions(join(dir, "none.json"))).toThrow(OmxClapDomainError);
+      delete doc.components.schemas.OMX_CLAP_HOST_EXTENSIONS["x-value"].configured;
+      writeFileSync(changed, JSON.stringify(doc));
+      expect(() => declaredHostExtensions(changed)).toThrow(/OMX_CLAP_HOST_EXTENSIONS/);
+      doc.components.schemas.OMX_CLAP_HOST_EXTENSIONS["x-value"].configured = ["clap.params"];
+      writeFileSync(changed, JSON.stringify(doc));
+      expect(() => declaredHostExtensions(changed)).toThrow(/both offered and configured/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
-    const configure = /static int configure_core\(void\)\s*\{([\s\S]*?)\n\}/.exec(readFileSync(EFFECTS, "utf8"));
-    expect(configure).not.toBeNull();
-    const on = [...configure![1]!.matchAll(/config\.(preset_load|track_info|remote_controls) = 1;/g)].map((m) => m[1]);
-    const ids: Record<string, string> = {
-      preset_load: "clap.preset-load/2",
-      track_info: "clap.track-info/1",
-      remote_controls: "clap.remote-controls/2",
-    };
-    expect(on.map((k) => ids[k!])).toEqual(OMX_CLAP_HOST_CONFIGURED_EXTENSIONS);
+  });
+
+  it("no source file of this package spells the list again", () => {
+    const src = dirname(fileURLToPath(import.meta.url));
+    const own = readdirSync(src).filter((f) => f.endsWith(".ts") && !f.endsWith(".test.ts") && !f.endsWith(".generated.ts"));
+    // three ids in a row of the offered list in one file is the list written again
+    const run = OMX_CLAP_HOST_EXTENSIONS.slice(0, 3).map((e) => `"${e}"`);
+    const bad = own.filter((f) => run.every((q) => readFileSync(join(src, f), "utf8").includes(q)));
+    expect(bad).toEqual([]);
+    expect(run.every((q) => `export const X = [${run.join(", ")}];`.includes(q)), "SABOTAGE: a planted list is seen").toBe(true);
   });
 });
 

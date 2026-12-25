@@ -6,6 +6,7 @@
  * `classifyPluginHosting`'s verdict (never a second one), and pick the exit code.
  * `bin/plugin-qualify.mjs` only spawns the measuring tools and calls these.
  */
+import { ensure } from "./contract-check.js";
 import { readFileSync } from "node:fs";
 import { QUALIFY_QUANTA, QUALIFY_RATES } from "./qualify-declarations.js";
 import { OPENMIXER_CONSOLE_PROFILE, readHostProfile, shippedHostProfile, type HostProfile } from "./host-profiles.js";
@@ -141,18 +142,23 @@ export function helpText(): string {
   return withContractPathHelp(helpTextBody());
 }
 
+/**
+ * The help's body: the entry points, every option a line, the exit codes and the declared defaults.
+ * PRE: none.
+ * POST: a text naming every option of QUALIFY_OPTIONS.
+ */
 function helpTextBody(): string {
   const rows = QUALIFY_OPTIONS.map((o) => {
     const left = o.value === undefined ? o.flag : `${o.flag} <${o.value}>`;
     const def = o.default === undefined ? "" : ` (default: ${o.default})`;
     return `  ${left.padEnd(36)}${o.describe}${def}`;
   });
-  return [
+  const text = [
     "plugin-qualify — qualify audio plugins for real-time hosting",
     "",
     "  plugin-qualify <uri|bundle-path>...   exactly the named plugins; a .lv2 bundle = every plugin in it",
     "  plugin-qualify --all                  every LV2 plugin of the bundles on the LV2 path (LV2_PATH), then every CLAP plugin on",
-    "                                        CLAP_PATH, then ~/.clap, then /usr/lib/clap; with --out, one record each",
+    "                                        CLAP_PATH, then the declared default list (domain search-paths); with --out, one record each",
     "",
     ...rows,
     "",
@@ -160,6 +166,8 @@ function helpTextBody(): string {
     `defaults are declarations: rates ${QUALIFY_RATES.join(",")}, quanta ${QUALIFY_QUANTA.join(",")}`,
     "",
   ].join("\n");
+  ensure(QUALIFY_OPTIONS.every((o) => text.includes(o.flag)), "helpTextBody: every option named");
+  return text;
 }
 
 export type ResolveResult =

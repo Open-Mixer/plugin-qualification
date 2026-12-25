@@ -77,11 +77,12 @@ describe("judgeFiles", () => {
     expect(judgeExitCode(r)).toBe(2);
   });
 
-  it("a run that crashed exits 2, its record put", () => {
+  it("a run that crashed is a measured refusal: exit 1, its record put", () => {
+    // a crash is unsuitable, never unmeasured (the owner's ruling of 2026-12-10, crash-verdict.test.ts)
     const { fake, store } = opened();
     const r = judgeFiles([put("crash.json", fixtureText("plugin-crash"))], { profiles: [OPENMIXER_CONSOLE_PROFILE], store, hostClass: "x86-64" });
-    expect(r.verdicts[0]).toMatchObject({ measured: false, deciding: "probe.crashed" });
-    expect(judgeExitCode(r)).toBe(2);
+    expect(r.verdicts[0]).toMatchObject({ measured: true, rating: "unsuitable", deciding: "probe.crashed" });
+    expect(judgeExitCode(r)).toBe(1);
     expect(fake.user()).toHaveLength(1);
   });
 

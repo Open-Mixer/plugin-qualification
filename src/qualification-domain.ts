@@ -12,6 +12,7 @@
  */
 import Ajv2020Module from "ajv/dist/2020.js";
 import type { FromSchema } from "json-schema-to-ts";
+import { ensure } from "./contract-check.js";
 
 /** The domain's name, its directory and its file's stem. */
 export const QUALIFICATION_DOMAIN = "qualification";
@@ -40,23 +41,36 @@ const DOMAIN_DOCUMENT_SCHEMA = {
         schemas: {
           type: "object",
           additionalProperties: {
-            type: "object",
-            required: ["oneOf"],
-            properties: {
-              oneOf: {
-                type: "array",
-                items: {
-                  type: "object",
-                  required: ["const", "title"],
-                  properties: {
-                    const: { type: "string" },
-                    title: { type: "string" },
-                    "x-group": { type: "string" },
-                    "x-text": { type: "string" },
+            anyOf: [
+              {
+                type: "object",
+                required: ["oneOf"],
+                properties: {
+                  oneOf: {
+                    type: "array",
+                    items: {
+                      type: "object",
+                      required: ["const", "title"],
+                      properties: {
+                        const: { type: "string" },
+                        title: { type: "string" },
+                        "x-group": { type: "string" },
+                        "x-text": { type: "string" },
+                      },
+                    },
                   },
                 },
               },
-            },
+              {
+                type: "object",
+                required: ["x-kind", "x-unit", "x-value"],
+                properties: {
+                  "x-kind": { const: "scalar" },
+                  "x-unit": { type: "string" },
+                  "x-value": { type: "number" },
+                },
+              },
+            ],
           },
         },
       },
@@ -65,6 +79,14 @@ const DOMAIN_DOCUMENT_SCHEMA = {
 } as const;
 
 export type DomainDocument = FromSchema<typeof DOMAIN_DOCUMENT_SCHEMA>;
+
+/** One word of a words item as the document writes it (the shape above). */
+interface DocumentWord {
+  readonly const: string;
+  readonly title: string;
+  readonly "x-group"?: string;
+  readonly "x-text"?: string;
+}
 
 /** One word of an item, as the document declares it. */
 export interface DomainWord {
@@ -89,6 +111,11 @@ export interface QualificationDomain {
   words(item: string): readonly string[];
   /** The words of an item with their title, group and English sentence, in the declared order. */
   entries(item: string): readonly DomainWord[];
+  /**
+   * The value of a scalar item (`x-kind` scalar), in the unit the caller reads it in; throws, naming the item, when the
+   * document has no such item, when it is no scalar, or when its `x-unit` is another unit.
+   */
+  scalar(item: string, unit: string): number;
 }
 
 const Ajv2020 = Ajv2020Module as unknown as typeof Ajv2020Module.default;
@@ -98,6 +125,8 @@ const validateShape = ajv.compile<DomainDocument>(DOMAIN_DOCUMENT_SCHEMA);
 /**
  * Validates a domain document and opens it; `place` names where it came from, for the refusal. Free of any Node module, so
  * a browser bundle can use it: the page hands its served document to {@link init}.
+ * PRE: none (any value; one that is no valid domain document is refused by a {@link QualificationDomainError}).
+ * POST: an open domain whose version is MAJOR.MINOR.PATCH and whose every item is a words item or a scalar.
  */
 export function parseQualificationDomain(raw: unknown, place: string): QualificationDomain {
   const file = place;
@@ -112,16 +141,30 @@ export function parseQualificationDomain(raw: unknown, place: string): Qualifica
   if (!ajv.validateSchema(doc)) {
     throw new QualificationDomainError(file, `not a valid JSON Schema 2020-12 document: ${ajv.errorsText(ajv.errors)}`);
   }
-  const itemOf = (item: string) => {
-    const schema = doc.components.schemas[item];
+  // an item is a words item or a scalar (the shape above, already checked): each read asks which, and refuses the other
+  const itemOf = (item: string): Readonly<Record<string, unknown>> => {
+    const schema = (doc.components.schemas as Readonly<Record<string, Readonly<Record<string, unknown>>>>)[item];
     if (schema === undefined) throw new QualificationDomainError(file, `has no item ${item}`);
     return schema;
   };
+  const wordsOf = (item: string): readonly DocumentWord[] => {
+    const schema = itemOf(item);
+    if (!Array.isArray(schema.oneOf)) throw new QualificationDomainError(file, `item ${item} is no words item`);
+    return schema.oneOf as readonly DocumentWord[];
+  };
+  ensure(/^[0-9]+\.[0-9]+\.[0-9]+$/.test(doc.info.version), "parseQualificationDomain: the version is MAJOR.MINOR.PATCH");
+  ensure(Object.values(doc.components.schemas as Readonly<Record<string, Readonly<Record<string, unknown>>>>).every((s) => Array.isArray(s.oneOf) || s["x-kind"] === "scalar"), "parseQualificationDomain: every item is a words item or a scalar");
   return {
     version: doc.info.version,
-    words: (item) => itemOf(item).oneOf.map((w) => w.const),
-    entries: (item) =>
-      itemOf(item).oneOf.map((w) => ({ word: w.const, title: w.title, group: w["x-group"], text: w["x-text"] })),
+    words: (item) => wordsOf(item).map((w) => w.const),
+    entries: (item) => wordsOf(item).map((w) => ({ word: w.const, title: w.title, group: w["x-group"], text: w["x-text"] })),
+    scalar: (item, unit) => {
+      const schema = itemOf(item);
+      const value = schema["x-value"];
+      if (schema["x-kind"] !== "scalar" || typeof value !== "number") throw new QualificationDomainError(file, `item ${item} is no scalar`);
+      if (schema["x-unit"] !== unit) throw new QualificationDomainError(file, `item ${item} is in ${JSON.stringify(schema["x-unit"])}, and is read in ${JSON.stringify(unit)}`);
+      return value;
+    },
   };
 }
 

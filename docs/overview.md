@@ -14,7 +14,7 @@ Fedora:
 
 ```
 sudo dnf install https://www.openmixer.org/rpm/openmixer-release.noarch.rpm
-sudo dnf install plugin-qualify
+sudo dnf install plugin-qualification
 ```
 
 Debian and Raspberry Pi OS:
@@ -22,28 +22,21 @@ Debian and Raspberry Pi OS:
 ```
 curl -fsSLO https://www.openmixer.org/deb/openmixer-release.deb && sudo apt install ./openmixer-release.deb
 sudo apt update
-sudo apt install plugin-qualify
+sudo apt install plugin-qualification
 ```
 
-From the npm registry:
-
-```
-pnpm add @openmixer/plugin-qualification
-# or, to install the command globally:
-npm install -g @openmixer/plugin-qualification
-```
-
-The npm package ships the TypeScript command only, not the native tools. The CLAP prober, the LV2 measurer and
-the interposer come with the RPM or DEB, or from `make -C native` in a checkout; with the npm package alone,
+The package `@openmixer/plugin-qualification` is not on the npm registry.
+Its tarball ships the TypeScript command only, not the native tools. The CLAP prober, the LV2 measurer and
+the interposer come with the RPM or DEB, or from `make -C native` in a checkout; with the tarball alone,
 point `OMX_CLAP_QUALIFY`, `OMX_LV2_MEASURE` and `OMX_RT_INTERPOSE` at them (the probe runner is plugin-hostd's, `OMX_PROBE_RUNNER`), or CLAP qualification and the LV2
 hosting dimensions refuse with "no CLAP prober at ...".
 
-The GitHub release also carries the packed tarball, `openmixer-plugin-qualify-<version>.tgz`. To run from a
+The GitHub release also carries the packed tarball, `openmixer-plugin-qualification-<version>.tgz`. To run from a
 checkout instead (Node.js 20 or newer and pnpm 10, see `BUILDING.md`):
 
 ```
 git clone https://github.com/Open-Mixer/plugin-qualification.git
-cd plugin-qualify
+cd plugin-qualification
 pnpm install
 pnpm exec plugin-qualify --help
 ```
@@ -225,11 +218,9 @@ whose list plugin-hostd now names without its binary is kept as it is by the ref
 
 `--all` walks the standard CLAP search path through the same scanner: each directory `CLAP_PATH`
 names (colon-separated), then `~/.clap`, then `/usr/lib/clap`, which is the system directory on every
-distribution and architecture. A plugin id found twice keeps its first place on that path. LV2 plugins
-are measured by `tools/lv2-measure.mjs` (below); this entry point does not drive that pass yet, so
-`--all` refuses with exit 2 when any `.lv2` bundle is on the LV2 path (`LV2_PATH`, else `~/.lv2` and the
-system lv2 directories) rather than qualify only the CLAP side. A directory on the CLAP path that cannot
-be read (permissions, a symlink loop) also refuses with exit 2, naming it.
+distribution and architecture. A plugin id found twice keeps its first place on that path. It takes every
+plugin of every bundle on the LV2 path too (`LV2_PATH`, else `~/.lv2` and the system lv2 directories). A directory on
+either path that cannot be read (permissions, a symlink loop) refuses with exit 2, naming it.
 
 The prober runs each plugin headless at every cell of the grid (see "The measurement grid"), under an interposer that counts the
 allocations, locks and syscalls its `process()` makes while every parameter is swept, and prints
@@ -538,7 +529,7 @@ Fedora 45 (a `fedora:45` container does, started with `--shm-size=1g`: the JACK 
 
 ```
 dnf install https://www.openmixer.org/rpm/openmixer-release.noarch.rpm
-dnf install plugin-qualify plugin-hostd omx-clap-host jack-audio-connection-kit lilv-libs python3-lilv
+dnf install plugin-qualification plugin-hostd omx-clap-host jack-audio-connection-kit lilv-libs python3-lilv
 dnf install mod-host jalv          # mod-host: the channel's build (0.10.6.f14a230-11.3.omx); jalv: Fedora's
 CLAP_PATH=/usr/lib64/clap:/usr/lib/clap plugin-qualify compare --all --publish --host-class x86-64 --set fedora44 --out ./comparison
 ```
@@ -549,7 +540,7 @@ where the machine grants it (`ulimit -r`); the conditions of every record say wh
 Debian trixie and Raspberry Pi OS:
 
 ```
-apt install plugin-qualify plugin-hostd omx-clap-host jackd2 python3-lilv jalv
+apt install plugin-qualification plugin-hostd omx-clap-host jackd2 python3-lilv jalv
 ```
 
 The channel has no Debian mod-host: on a Zynthian use its own (`/usr/local/bin/mod-host`) and name its revision with
@@ -702,13 +693,14 @@ OpenMixer package.
 ### Pinning what was qualified
 
 ```
-plugin-qualify --pins pins.txt ./my-synth.clap     # a pin and a verdict per plugin, in a file plugin-hostd loads
+plugin-qualify --pins pins.txt ./my-synth.clap     # a pin and a verdict per plugin, in the words of plugin-hostd's pins
 ```
 
 `--pins <file>` writes one line per qualified plugin, the same line as plugin-hostd's `pin_set` verb with the verdict as
 a last word: the SHA-256 of every file the host loads, the parameter-layout fingerprint, and `verdict=in-process`
-(suitable), `isolated` (conditional) or `refused` (unsuitable). A plugin with no verdict is pinned without one. Put the
-file in plugin-hostd's settings as `pin_file` and an `add` of that plugin needs no `pin_set`; a changed file is refused
+(suitable), `isolated` (conditional) or `refused` (unsuitable). A plugin with no verdict is pinned without one. plugin-hostd reads
+no pin file: it takes its pins from the qualification store, which `plugin-qualify-sync` writes, and does not start with
+a setting `pin_file`. Send a line of this file as `pin_set <line>` to pin one plugin by hand; a changed file is refused
 with -509. The verdict is the first `--host-profile`'s. A run that took no pin leaves an existing file alone.
 
 ### Qualifying every plugin on a machine
@@ -717,15 +709,15 @@ with -509. The verdict is the first `--host-profile`'s. A run that took no pin l
 change, and puts each record in the qualification store. plugin-hostd reads every pin and verdict from that store
 (plugin-hostd's spec of 2026-11-28, the pins from the store), so the daemon runs in its default mode (`require_pins 1`)
 and chains any plugin that qualified, the image's own and any installed later, with no pin file and nothing in its
-settings; a record the sync writes while the daemon runs is read at the daemon's next idle tick.
+settings; a record the sync writes while the daemon runs is read at the daemon's next `add` or plan.
 
-The package ships it as a service that runs two minutes after boot and whenever a plugin directory
-changes, once the directory has been quiet for a minute. A run finds every `.clap` under the CLAP
-directories and every plugin of every bundle under the LV2 ones, and hashes each one's files as
-plugin-hostd does for a pin. A plugin whose files hash as recorded is skipped. A new or changed one gets the
-quick qualification through the probe runner, on the grid `grid` names (see "The measurement grid"): its pin, the RT-safety sweep, cost and latency, its
-qualification record and its descriptor. The soak is not part of it, and every record it writes says so in
-`notMeasured` (`hosting.stability.unsoaked`).
+The package ships it as a service that runs five minutes after boot, five minutes after the package's own install (no
+reboot is needed), and whenever a plugin directory changes, once the directory has been quiet for a minute. A run
+finds every `.clap` under the CLAP directories and every plugin of every bundle under the LV2 ones, and hashes each
+one's files as plugin-hostd does for a pin. A plugin whose files hash as recorded is skipped. A new or changed one
+gets the quick qualification through the probe runner, on the grid `grid` names (see "The measurement grid"): its pin,
+the RT-safety sweep, cost and latency, its qualification record and its descriptor. The soak is not part of it, and
+every record it writes says so in `notMeasured` (`hosting.stability.unsoaked`).
 
 Each run of the runner (one cell of an LV2 plugin, one quantum of a CLAP one) has `budget_s` seconds, under `memory_limit`. One that crashes or hangs is recorded as `crashed` or `hung`, one that
 fails the sweep is pinned `verdict=refused`, and the run goes on to the next. The record and the state are
@@ -735,11 +727,17 @@ written after every plugin, so a run cut short keeps what it finished. The last 
 qualified 2, skipped 0, refused 0, crashed 1, hung 1, unmeasured 0, distributed 0, 4.6 s
 ```
 
-A plugin that is no longer found, or whose bytes changed, leaves nothing behind: its pin, its qualification
-record (with the probe output copied beside it) and its descriptor are removed. Records the sync did not write
-stay, and nothing is removed in a run that could not read a bundle, so a half-written install is no uninstall.
-A run looks only where its settings point: a plugin outside every directory of its format that the run scans is
-kept as it is (a run scoped to LV2 keeps every CLAP pin), and only one missing from a directory it scans is gone.
+A plugin that is no longer found loses its records of this host class, which its pin is read from, and its descriptor. A
+record of another class (`judge --host-class` puts one there, or the store is shared with another machine) stays: the
+plugin may well be installed there, and this machine cannot measure it again. One whose bytes changed keeps the record of
+its earlier bytes until the store holds a measured one of the new bytes, for the same tier and host class: a run that
+brought none (no JACK server, an engine that played, a crash, no memory, no time, a writer that refused) takes nothing
+away. The kept record answers for its own bytes only: the changed plugin is not qualified by it, and a plugin put back to
+its earlier version has its record at once. The descriptor of bytes that are not installed any more goes in any case. The
+record of a plugin the sync never found stays, and nothing is removed in a run that could not read a bundle, so a
+half-written install is no uninstall. A run looks only where its settings point: a plugin outside every directory of its
+format that the run scans is kept as it is (a run scoped to LV2 keeps every CLAP pin), and only one missing from a
+directory it scans is gone.
 The sync sends plugin-hostd nothing: a record removed from the store is a pin the daemon no longer reads.
 
 The settings are `/etc/omx/qualify.conf`, one `key value` per line, and each is also a flag
@@ -818,8 +816,11 @@ with the measurement it needs:
 | `host-run` | `qualify.sync.host-run-owed` | a run under that host; today, qualifying the plugin again with `--host-profile` |
 | `qualification` | `qualify.sync.bytes-changed`, `qualify.sync.figures-unreadable`, `qualify.sync.no-figures` | qualifying the plugin again; the next run does so for changed bytes |
 
-A probe that crashed took no figures: its record stays `unknown` with `probe.crashed`, no pin word and the state's
-outcome `crashed`. A crash under a host's run stays `unsuitable` and `refused`.
+A probe that crashed is a verdict (the owner's ruling of 2026-12-10): its record is `unsuitable`, measured,
+deciding `probe.crashed`, its one reason in the stability dimension naming the step and the signal of the child's end
+and the first cell that crashed; the pin word is `refused` and the state's outcome `crashed`. A record from before
+`probe.ends` keeps no child's end, so judged again it names the cell alone. A crash under a host's run stays
+`unsuitable` and `refused`. A run that could not be measured (a timeout, a memory limit) stays `unknown`.
 
 Footprints older records lack are taken apart from everything else:
 
@@ -829,7 +830,8 @@ plugin-qualify-sync --system --rejudge       # the verdicts that read them
 ```
 
 `--memory-only` takes the footprint of each plugin the state holds (after instantiate, after activate, at rest, a second
-instance, and notes held for an instrument) at 48 kHz in blocks of 128 and 256 frames, and nothing else: no sweep, no
+instance, and notes held for an instrument) at the Pi's four cells (`PI_CELLS`: 48 and 96 kHz, each in blocks of 128 and
+256 frames), and nothing else: no sweep, no
 cost, no latency, no lifecycle, no soak. It goes through the probe runner under the limits of an ordinary run (`budget_s`,
 `memory_limit`), each plugin in processes of its own, an LV2 plugin in a world of its own bundle. An instrument that
 declares its voice capacity holds that many notes; one that does not holds `memory_notes`, with basis `probe`. Only the
@@ -848,7 +850,9 @@ plugin-qualify-sync --system --rejudge       # the verdicts they decide
 `--isolated-only` runs the isolated step a record still owes: a plugin rated conditional, or one that crashed or hung in
 the probe, added alone under a plugin-hostd of its own on a private JACK server, with a sine through it for 3 seconds. The
 record's `run` keeps its id and gains the step, and the pin follows it; nothing else is measured. A step the machine could
-not run stays owed.
+not run stays owed. The steps on private servers take turns, one at a time for each user, under a lock in `/dev/shm`: JACK
+names a client's socket after the client and the user, not its server, so two steps that opened their plugin's client
+together would take each other's (plugin-qualification#315).
 
 **A timeout before the plugin instantiated is a load, not a run.** A plugin whose every cell timed out with no
 `instantiate` step reached (a soundfont instrument loading its bank, a convolution reverb planning its FFTs, Pianoteq, on
@@ -877,7 +881,7 @@ record still owes, and a step the machine could not run stays owed. The figures 
 `--rejudge` keeps the word.
 
 `--adapter-only` starts each LV2 plugin the state holds under a fresh omx-clap-host, `add` then `remove` through the LV2
-adapter, once per cell: 48 kHz in blocks of 128 and 256 frames. Each cell has a private JACK server (`jackd -d dummy`, so
+adapter, once per cell: the Pi's four cells (`PI_CELLS`: 48 and 96 kHz, each in blocks of 128 and 256 frames). Each cell has a private JACK server (`jackd -d dummy`, so
 `jackd` must be installed), so the device's live server is never touched. A command has `budget_s` seconds, the host's
 address space is limited as a direct spawn's is, and it is killed with whatever it started. Only the record's `adapter`
 block changes: `versions` (omx-clap-host and plugin-hostd, read from `--version`), `measuredAt`, `cells`, and at its top
@@ -1004,10 +1008,6 @@ podman run --rm -v "$PWD/my-plugins:/plugins:ro" -e LV2_PATH=/plugins -v "$PWD/o
 
 The image has lilv, the distribution's mod-host and an AddressSanitizer build of mod-host.
 
-**Status:** the pure steps are in place and tested: target resolution, profile resolution, the
-verdict, the document and the exit code. The command-line entry point does not yet drive the
-measuring tools (`tools/lv2-measure.mjs`, the mod-host sweep). A run that would measure exits
-`2` and names the missing step, rather than rate a plugin on less than was asked.
 
 ## The qualification store (plugin-qualify-sync)
 
@@ -1062,12 +1062,13 @@ interposer) owes `qualify.sync.figures-unreadable` and is not judged again;
 nothing is guessed. The proof is the case C6b: over a corpus of records, the verdicts, tiers and cost of the row judge
 are byte-equal to those of the probe judge, and leaving out any one mapped column makes it differ.
 
-**Prune and counts.** `pruneStale` lists the user layer's records, removes by `delete` those of a plugin that left the
-state and those of a kept plugin's other bytes, keeps a record another plugin of the state still names, and never touches
-the base; the descriptor half is unchanged. `pluginCounts` is `counts --layer user --json`, and the line it prints is
-unchanged.
+**Prune and counts.** `pruneStale` lists the user layer's records and removes by `delete` those of a plugin that left the
+state, of this host class only, and those of a plugin's earlier bytes once the store, asked again, holds a measured record
+of the bytes of every installed copy for the same offer and host class. It never touches the base. A descriptor is found by
+its id and hash and goes when these bytes are not installed any more. `pluginCounts` is `counts --layer user --json`, and
+the line it prints is unchanged.
 
 **Record writer.** A CLAP record carries `hostExtensions`, the extensions the run offered the plugin, which the judge reads
 (a profile is judged only against the extensions it offers). A CLAP record whose probe ended before the offer holds none,
-and the judge reads a missing list as an empty one, as it does the probe output's. The thread fields of the real-time probe
-(`ownThreads`, `otherThreads`) follow when the probe change that adds them lands.
+and the judge reads a missing list as an empty one, as it does the probe output's. The record carries the thread fields of the
+real-time probe too (`ownThreads`, `otherThreads`).

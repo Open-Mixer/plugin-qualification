@@ -1,15 +1,18 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# The first run on every boot: a machine whose records are empty qualifies everything, one whose records are
-# current only checks that nothing changed. Two minutes after boot, so the console's UI is up first. Then every
-# 15 minutes: the path unit only sees a bundle appear in a watched folder, not a bundle's files being replaced
-# in place, so an in-place upgrade in an extra folder needs this rescan to be noticed at all. The sync is
-# incremental by content hash, so a pass with nothing changed is cheap.
+# The first run five minutes after this timer starts: at every boot, so the console's UI is up first, and on a
+# fresh install, whose scriptlet starts the timer, so the package transaction is over and no reboot is waited
+# for. A machine whose records are empty qualifies everything, one whose records are current only checks that
+# nothing changed. Never OnBootSec=: on a machine up for longer than it, it is past when the install starts the
+# timer, which then fires at once (systemd 257, Debian trixie) or never (Fedora 45's). Then every 15 minutes:
+# the path unit only sees a bundle appear in a watched folder, not a bundle's files being replaced in place, so
+# an in-place upgrade in an extra folder needs this rescan to be noticed at all. The sync is incremental by
+# content hash, so a pass with nothing changed is cheap.
 [Unit]
 Description=Qualify new and changed plugins after boot, and rescan on a timer
 Documentation=man:plugin-qualify-sync(1)
 
 [Timer]
-OnBootSec=2min
+OnActiveSec=5min
 OnUnitInactiveSec=15min
 Unit=plugin-qualify-sync.service
 

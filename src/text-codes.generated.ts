@@ -48,7 +48,6 @@ export const TEXT_CODE = Object.freeze({
   pinHostdNoPinFiles: "qualify.pin.hostd-no-pin-files",
   pinHostdExited: "qualify.pin.hostd-exited",
   pinHostdNoRootOrFile: "qualify.pin.hostd-no-root-or-file",
-  pinHostdNoBinary: "qualify.pin.hostd-no-binary",
   pinFileUnreadable: "qualify.pin.file-unreadable",
   cliUnknownOption: "qualify.cli.unknown-option",
   cliUnknownArgument: "qualify.cli.unknown-argument",
@@ -127,6 +126,7 @@ export const TEXT_CODE = Object.freeze({
   judgedLayoutForm: "qualify.judged.layout-form",
   judgedTakesShadowKey: "qualify.judged.takes-shadow-key",
   judgedLayerOneOf: "qualify.judged.layer-one-of",
+  pinHostdNoBinary: "qualify.pin.hostd-no-binary",
 } as const);
 
 /** The args each code's source sentence names, by the same key. */
@@ -171,7 +171,6 @@ export const TEXT_CODE_ARGS = Object.freeze({
   pinHostdNoPinFiles: [],
   pinHostdExited: ["status"],
   pinHostdNoRootOrFile: [],
-  pinHostdNoBinary: ["binary"],
   pinFileUnreadable: ["error"],
   cliUnknownOption: ["option"],
   cliUnknownArgument: ["argument"],
@@ -250,4 +249,5 @@ export const TEXT_CODE_ARGS = Object.freeze({
   judgedLayoutForm: [],
   judgedTakesShadowKey: ["file"],
   judgedLayerOneOf: [],
+  pinHostdNoBinary: ["binary"],
 } as const);

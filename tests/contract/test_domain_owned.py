@@ -29,20 +29,18 @@ Run: python3 -m pytest tests/contract -q (or this file alone). Environment: INST
 Makefile finds it), QUALIFICATION_OLD_DOMAIN (arm d).
 """
 import copy
-import hashlib
 import json
 import os
 import shutil
-import subprocess
 import tempfile
 
 import pytest
 
-ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from domain_tree import LANGS, OWNER, ROOT, SOURCE, catalog_findings, document, installed_domain, load, owners, words
+
+DOMAIN = "qualification"
 GOLDEN = os.path.join(ROOT, "fixtures", "qualification-golden.json")
-DOC = os.path.join("qualification", "qualification.json")
-OWNER = "plugin-qualification"
-LANGS = ("ca", "de", "es", "fr", "it", "pt")
+DOC = document(DOMAIN)
 ENGINE_ITEMS = {
     "QUALIFICATION_ENGINE_REFUSALS": ["qualification.no-server", "qualification.busy", "qualification.config-refused",
                                       "qualification.target-refused", "qualification.cancelled"],
@@ -56,73 +54,28 @@ BEHAVIOUR_ITEMS = {
 }
 BEHAVIOUR_SINCE = "0.2.0"
 ADAPTER_HOSTS = "QUALIFICATION_ADAPTER_HOSTS"
+# the latency line (0.3.0, owner ruling 2026-12-21): the ONE number plugin-qualify writes and the console tiers by, a scalar
+LATENCY_LINE = "QUALIFICATION_LATENCY_LINE_MS"
 ADAPTER_HOST_NEW = "plugin-hostd"
 NEW_WORDS = {**ENGINE_ITEMS, **BEHAVIOUR_ITEMS, ADAPTER_HOSTS: [ADAPTER_HOST_NEW]}
 
 
-def load(path):
-    with open(path, encoding="utf-8") as f:
-        return json.load(f)
-
-
-def words(doc):
-    return {k: [[e["title"], e["const"]] for e in v["oneOf"]] for k, v in doc["components"]["schemas"].items()}
-
-
-def catalog_findings(domain_dir):
-    """the catalog faults of <domain_dir>/qualification: a word of the engine's items without an entry in a language, an
-    entry naming no word of the document, an entry whose source is not the sha256 of its word's x-text; each names the
-    language and the key"""
-    doc = load(os.path.join(domain_dir, DOC))
-    text = {"%s.%s" % (k, e["const"]): e["x-text"] for k, v in doc["components"]["schemas"].items() for e in v["oneOf"]}
-    found = []
-    for lang in LANGS:
-        path = os.path.join(domain_dir, "qualification", "catalogs", lang + ".json")
-        if not os.path.isfile(path):
-            found.append("%s: no catalog" % lang)
-            continue
-        messages = load(path)["messages"]
-        for item, ws in NEW_WORDS.items():
-            found += ["%s: no entry %s.%s" % (lang, item, w) for w in ws if "%s.%s" % (item, w) not in messages]
-        for key, m in messages.items():
-            if key not in text:
-                found.append("%s: %s names no word of the document" % (lang, key))
-            elif m.get("source") != hashlib.sha256(text[key].encode("utf-8")).hexdigest():
-                found.append("%s: %s is not current with its word's x-text" % (lang, key))
-    return found
-
-
-@pytest.fixture(scope="module")
-def installed():
-    """the contract directory `make install-contract DESTDIR=<tmp>` writes: (its path, the make failure or None)"""
-    tmp = tempfile.mkdtemp(prefix="plugin-qualification-contract.")
-    cmd = ["make", "--no-print-directory", "-C", ROOT, "install-contract", "DESTDIR=" + tmp]
-    if os.environ.get("INSTALL_CONTRACT_DIR"):
-        cmd.append("INSTALL_CONTRACT_DIR=" + os.environ["INSTALL_CONTRACT_DIR"])
-    r = subprocess.run(cmd, capture_output=True, text=True)
-    tree = None
-    if r.returncode == 0:
-        docs = [d for d, _, fs in os.walk(tmp) if os.path.basename(d) == "qualification" and "qualification.json" in fs]
-        tree = os.path.dirname(docs[0]) if len(docs) == 1 else None
-    yield tree, (None if tree else (r.stderr.strip() or r.stdout.strip() or "no qualification/qualification.json installed"))
-    shutil.rmtree(tmp, ignore_errors=True)
-
-
 def test_the_document_is_in_this_tree_and_owned_here():
-    path = os.path.join(ROOT, "contract.d", DOC)
+    path = os.path.join(SOURCE, DOC)
     assert os.path.isfile(path), "contract.d/qualification/qualification.json is not in this tree"
-    doc = load(path)
-    assert doc["info"].get("x-owner") == OWNER
-    owners = sorted({load(os.path.join(ROOT, "contract.d", "qualification", "catalogs", f)).get("owner")
-                     for f in os.listdir(os.path.join(ROOT, "contract.d", "qualification", "catalogs"))})
-    assert owners == [OWNER], "every catalog's owner is %s: %s" % (OWNER, owners)
-    assert words(doc) == load(GOLDEN), "the document's items and words are the golden ones"
+    assert owners(DOMAIN) == [OWNER], "the document's owner and every catalog's is %s: %s" % (OWNER, owners(DOMAIN))
+    assert words(load(path)) == load(GOLDEN), "the document's items and words are the golden ones"
+
+
+def test_the_latency_line_is_one_scalar_in_ms():
+    item = load(os.path.join(SOURCE, DOC))["components"]["schemas"][LATENCY_LINE]
+    assert (item["x-kind"], item["x-unit"], item["x-since"]) == ("scalar", "ms", "0.3.0"), item
+    assert isinstance(item["x-value"], (int, float)) and item["x-value"] > 0, item
 
 
 def test_install_contract_installs_the_domain_byte_for_byte(installed):
-    tree, why = installed
-    assert tree is not None, "make install-contract installs no qualification domain: %s" % why
-    with open(os.path.join(tree, DOC), "rb") as a, open(os.path.join(ROOT, "contract.d", DOC), "rb") as b:
+    tree = installed_domain(installed, DOMAIN)
+    with open(os.path.join(tree, DOC), "rb") as a, open(os.path.join(SOURCE, DOC), "rb") as b:
         assert a.read() == b.read(), "the installed document is not the source, byte for byte"
     for lang in LANGS:
         assert os.path.isfile(os.path.join(tree, "qualification", "catalogs", lang + ".json")), "no catalog %s installed" % lang
@@ -130,8 +83,7 @@ def test_install_contract_installs_the_domain_byte_for_byte(installed):
 
 
 def test_the_engines_words_are_items_of_the_installed_domain(installed):
-    tree, why = installed
-    assert tree is not None, "make install-contract installs no qualification domain: %s" % why
+    tree = installed_domain(installed, DOMAIN)
     schemas = load(os.path.join(tree, DOC))["components"]["schemas"]
     for item, ws in ENGINE_ITEMS.items():
         assert item in schemas, "the installed domain has no item %s" % item
@@ -139,8 +91,7 @@ def test_the_engines_words_are_items_of_the_installed_domain(installed):
 
 
 def test_the_behaviour_runs_words_are_items_of_the_installed_domain_since_0_2_0(installed):
-    tree, why = installed
-    assert tree is not None, "make install-contract installs no qualification domain: %s" % why
+    tree = installed_domain(installed, DOMAIN)
     schemas = load(os.path.join(tree, DOC))["components"]["schemas"]
     for item, ws in BEHAVIOUR_ITEMS.items():
         assert item in schemas, "the installed domain has no item %s" % item
@@ -151,14 +102,12 @@ def test_the_behaviour_runs_words_are_items_of_the_installed_domain_since_0_2_0(
 
 
 def test_every_engine_word_has_a_current_entry_in_every_catalog(installed):
-    tree, why = installed
-    assert tree is not None, "make install-contract installs no qualification domain: %s" % why
-    assert catalog_findings(tree) == []
+    tree = installed_domain(installed, DOMAIN)
+    assert catalog_findings(tree, DOMAIN, NEW_WORDS) == []
 
 
 def test_sabotage_a_word_an_item_and_a_catalog_key_removed_are_refused(installed):
-    tree, why = installed
-    assert tree is not None, "make install-contract installs no qualification domain: %s" % why
+    tree = installed_domain(installed, DOMAIN)
     golden = load(GOLDEN)
     with tempfile.TemporaryDirectory(prefix="plugin-qualification-sabotage.") as tmp:
         scratch = os.path.join(tmp, "tree")
@@ -175,7 +124,7 @@ def test_sabotage_a_word_an_item_and_a_catalog_key_removed_are_refused(installed
         del c["messages"]["QUALIFICATION_ENGINE_REFUSALS.qualification.busy"]
         with open(cat, "w", encoding="utf-8") as f:
             json.dump(c, f)
-        assert catalog_findings(scratch) == ["de: no entry QUALIFICATION_ENGINE_REFUSALS.qualification.busy"]
+        assert catalog_findings(scratch, DOMAIN, NEW_WORDS) == ["de: no entry QUALIFICATION_ENGINE_REFUSALS.qualification.busy"]
 
 
 def test_the_move_is_faithful_to_plugin_hostds_domain():
@@ -185,8 +134,8 @@ def test_the_move_is_faithful_to_plugin_hostds_domain():
     with open(os.path.join(old, DOC), encoding="utf-8") as f:
         # the issues it cites are this repository's, named as the n23 rename names it
         o = json.loads(f.read().replace("(plugin-qualify#", "(plugin-qualification#"))
-    d = load(os.path.join(ROOT, "contract.d", DOC))
-    for item in (*ENGINE_ITEMS, *BEHAVIOUR_ITEMS):
+    d = load(os.path.join(SOURCE, DOC))
+    for item in (*ENGINE_ITEMS, *BEHAVIOUR_ITEMS, LATENCY_LINE):
         del d["components"]["schemas"][item]
     d["components"]["schemas"][ADAPTER_HOSTS]["oneOf"] = [
         e for e in d["components"]["schemas"][ADAPTER_HOSTS]["oneOf"] if e["const"] != ADAPTER_HOST_NEW]

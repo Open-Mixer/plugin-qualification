@@ -544,10 +544,20 @@ INSTALLED_CONTRACT_DIR = "/usr/share/omx-contract/contract.d"
 
 
 @lru_cache(maxsize=8)
-def _domain_titles(path, mtime):
+def _domain_schemas(path, mtime):
+    """The items of the domain document at `path`, read once per `mtime`
+
+    PRE: `path` is a non-empty string and `mtime` an integer (the file's st_mtime_ns); anything else raises TypeError.
+    POST: the document's `components.schemas`, an object of items (checked), every item as written whatever its shape (a
+    word list, a scalar, an object); a file that cannot be read, is no JSON, has no such member or holds something
+    else there raises OSError, ValueError or KeyError."""
+    if not (isinstance(path, str) and path and isinstance(mtime, int) and not isinstance(mtime, bool)):
+        raise TypeError("_domain_schemas: a path, a non-empty string, and its mtime, an integer")
     with open(path, encoding="utf-8") as f:
         schemas = json.load(f)["components"]["schemas"]
-    return {item: {e["title"]: e["const"] for e in body["oneOf"]} for item, body in schemas.items()}
+    if not isinstance(schemas, dict):
+        raise ValueError("components.schemas is no object of items")
+    return schemas
 
 
 def _domain_word(item, title):
@@ -566,7 +576,8 @@ def _domain_word(item, title):
     else:
         raise SystemExit("benchmark: the qualification domain is in none of %s (plugin-qualification-contract installs it)" % ", ".join(dirs))
     try:
-        word = _domain_titles(path, os.stat(path).st_mtime_ns)[item][title]
+        # the item's own word list and no other: a domain also holds items that are no word list (a scalar, an object)
+        word = {e["title"]: e["const"] for e in _domain_schemas(path, os.stat(path).st_mtime_ns)[item]["oneOf"]}[title]
     except (OSError, ValueError, KeyError) as e:
         raise SystemExit("benchmark: %s: %s %s is not readable: %s" % (path, item, title, e))
     if not (isinstance(word, str) and word):

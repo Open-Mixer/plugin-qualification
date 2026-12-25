@@ -13,11 +13,12 @@ import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
 
 import { searchPathClause } from "./hostd-search-path.support.js";
+import { render, watchedFolders } from "../packaging/watch-lists.mjs";
 
 const PKG = join(dirname(fileURLToPath(import.meta.url)), "..");
 const UNIT = readFileSync(join(PKG, "packaging", "systemd", "plugin-qualify-sync.path"), "utf8");
 const GENERATOR = join(PKG, "packaging", "systemd", "plugin-qualify-sync-generator");
-const STANDARD = ["/usr/lib/lv2", "/usr/lib64/lv2", "/usr/local/lib/lv2", "/usr/lib/clap", "/usr/lib64/clap"];
+
 const scratch = mkdtempSync(join(tmpdir(), "path-unit-"));
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 
@@ -42,9 +43,23 @@ function generate(conf: string | undefined, lv2: readonly string[] = [], clap: r
 }
 
 describe("plugin-qualify-sync.path", () => {
-  it("names the standard folders and no folder of one distribution", () => {
-    expect(watched(UNIT)).toEqual(STANDARD);
+  it("the template names no folder; the build writes the declared system folders in, before Unit=", () => {
+    expect(watched(UNIT), "the tree's unit types no folder").toEqual([]);
+    const built = render(["--path-unit", join(PKG, "packaging", "systemd", "plugin-qualify-sync.path")]);
+    expect(watched(built)).toEqual(watchedFolders());
+    expect(built.indexOf("PathChanged=")).toBeLessThan(built.indexOf("Unit=plugin-qualify-sync.service"));
+    expect(readFileSync(join(PKG, "packaging", "plugin-qualification.spec"), "utf8")).toContain("node packaging/watch-lists.mjs --path-unit packaging/systemd/plugin-qualify-sync.path > %{buildroot}%{_unitdir}/plugin-qualify-sync.path");
+    expect(readFileSync(join(PKG, "debian", "rules"), "utf8")).toContain("node packaging/watch-lists.mjs --path-unit packaging/systemd/plugin-qualify-sync.path > debian/plugin-qualification.plugin-qualify-sync.path");
     expect(UNIT).not.toMatch(/zynthian/i);
+  });
+
+  it("sabotage: a template that types a folder, or has no Unit=, is refused; a domain that is not there stops the build", () => {
+    const t = mkdtempSync(join(scratch, "tpl-"));
+    writeFileSync(join(t, "typed.path"), `${UNIT.replace(/^Unit=/m, "PathChanged=/usr/lib/lv2\nUnit=")}`);
+    expect(() => render(["--path-unit", join(t, "typed.path")])).toThrow(/must name no folder/);
+    writeFileSync(join(t, "nounit.path"), UNIT.replace(/^Unit=.*$/m, ""));
+    expect(() => render(["--path-unit", join(t, "nounit.path")])).toThrow(/Unit=/);
+    expect(() => watchedFolders({ OMX_CONTRACT_PATH: join(t, "none") }, join(t, "not-installed"))).toThrow(/search-paths/);
   });
 });
 

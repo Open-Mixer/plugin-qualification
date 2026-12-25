@@ -12,6 +12,7 @@ Build-Depends: debhelper-compat (= 13),
                plugin-db-dev,
                libplugin-hostd-protocol-dev,
                nodejs-plugin-hostd-protocol,
+               plugin-hostd-protocol-contract,
                libomx-contract-dev,
                omx-contract,
                libomx-clap-lv2-dev,
@@ -52,15 +53,17 @@ Description: find out whether an audio plugin is safe to run live
 Package: plugin-qualification-contract
 Architecture: all
 Depends: plugin-hostd-protocol-contract, plugin-db-contract, omx-clap-contract, omx-contract, ${misc:Depends}
-# plugin-hostd-contract shipped the domain below 0.26.0 (packaging/deps.txt, the moved: row)
-Breaks: plugin-hostd-contract (<< 0.26.0~)
-Replaces: plugin-hostd-contract (<< 0.26.0~)
+# plugin-hostd-contract shipped the domain machine below 0.27.0, and qualification below 0.26.0 (packaging/deps.txt, the
+# moved: row)
+Breaks: plugin-hostd-contract (<< 0.27.0~)
+Replaces: plugin-hostd-contract (<< 0.27.0~)
 Description: words of what a qualification measures and records
  plugin-qualification's package of omx-contract's contract directory: the
  domain qualification (what a qualification measures and records, the words
- the engine refuses with, and the groups and steps of a behaviour run) with
- its catalogs, under /usr/share/omx-contract/contract.d/qualification. A
- program that reads them at run time depends on this package.
+ the engine refuses with, and the groups and steps of a behaviour run) and the
+ domain machine (the machine a figure was taken on), each with its catalogs,
+ under /usr/share/omx-contract/contract.d. A program that reads them at run
+ time depends on this package.
  .
  Its documentation is on openmixer.org.
 

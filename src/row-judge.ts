@@ -8,6 +8,7 @@
  */
 import type { ProbeGridPoint, ProbeOutput } from "./probe-output.js";
 import type { StoredRecord } from "./qualification-store.js";
+import { ensure } from "./contract-check.js";
 
 /**
  * Why a record's rows cannot be judged again, or `undefined` when they can: a cell under an interposer with a NULL count the
@@ -33,20 +34,25 @@ function pointOf(cell: StoredRecord["record"]["measurements"]["grid"][number]): 
 }
 
 /**
- * The probe output the judge is handed, built from the rows. The steps are not stored and no verdict reads them; the
- * machine's class is evidence the judge does not read.
+ * The probe output the judge is handed, built from the rows. Of the steps, the store keeps the children's ends
+ * (`probe_end`: step, outcome, signal, exit status), which a crash verdict names (probe-crash.ts); the others are not
+ * stored and no verdict reads them. The machine's class is evidence the judge does not read.
+ * PRE: none (a record whose rows lack a figure is refused before this, by {@link rowsUnreadable}).
+ * POST: a probe output of format 2.0 whose grid is the record's cells and whose steps are the record's probe.ends, in order.
  */
 export function outputOfRows(s: StoredRecord): ProbeOutput {
   const r = s.record;
-  return {
+  const output: ProbeOutput = {
     formatVersion: "2.0",
     run: { id: r.run?.id ?? "", startedAt: r.measuredAt, elapsedMs: 0, complete: r.probe.complete, outcome: r.probe.outcome, ...(r.probe.reason === undefined ? {} : { reason: r.probe.reason }), protocol: r.probe.protocol, tools: r.tool, via: "store" },
     plugin: { format: r.plugin.format as "clap" | "lv2", id: r.plugin.id, ...(r.plugin.name === undefined ? {} : { name: r.plugin.name }), ...(r.testedVersion === undefined ? {} : { version: r.testedVersion }) },
     binary: r.binary,
     machine: { class: r.probe.machineClass, profile: { governor: null, cpuidle: [], meetsProtocol: r.probe.meetsProtocol, unmet: [] }, pinnedCpus: "" },
     offer: { id: s.offer, ...(r.plugin.format === "clap" ? { clapExtensions: r.hostExtensions ?? [] } : {}) },
-    steps: [],
+    steps: (r.probe.ends ?? []).map((e) => ({ step: e.step, outcome: e.outcome, ...(e.signal === undefined ? {} : { signal: e.signal }), ...(e.exitStatus === undefined ? {} : { exitStatus: e.exitStatus }) })),
     grid: r.measurements.grid.map(pointOf),
     ...(r.measurements.behaviour === undefined ? {} : { behaviour: r.measurements.behaviour }),
   };
+  ensure(output.grid.length === r.measurements.grid.length && output.steps.length === (r.probe.ends ?? []).length, "outputOfRows: the grid is the record's cells and the steps its probe.ends");
+  return output;
 }

@@ -11,10 +11,12 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
+import { render, watchedFolders } from "../packaging/watch-lists.mjs";
 
 const PKG = join(dirname(fileURLToPath(import.meta.url)), "..");
 const SCRIPT = join(PKG, "packaging", "trigger-scan.sh");
-const FOLDERS = ["/usr/lib/lv2", "/usr/lib64/lv2", "/usr/local/lib/lv2", "/usr/lib/clap", "/usr/lib64/clap"];
+// the declared system folders (domain search-paths), the list the packaging writes its triggers from at build (W6)
+const FOLDERS = watchedFolders();
 const scratch = mkdtempSync(join(tmpdir(), "trigger-scan-"));
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 
@@ -75,9 +77,12 @@ describe("trigger-scan.sh", () => {
 describe("the package wiring", () => {
   const read = (p: string): string => readFileSync(join(PKG, p), "utf8");
 
-  it("the dpkg triggers file is interest-noawait on every standard folder", () => {
-    const lines = read("debian/triggers").split("\n").filter((l) => l !== "" && !l.startsWith("#"));
+  it("the dpkg triggers file is interest-noawait on every declared system folder, written at build, never typed", () => {
+    expect(existsSync(join(PKG, "debian", "triggers")), "no hand-kept debian/triggers").toBe(false);
+    expect(read("debian/rules")).toContain("node packaging/watch-lists.mjs --debian-triggers > debian/plugin-qualification.triggers");
+    const lines = render(["--debian-triggers"]).split("\n").filter((l) => l !== "" && !l.startsWith("#"));
     expect(lines).toEqual(FOLDERS.map((f) => `interest-noawait ${f}`));
+    expect(FOLDERS, "positive control: the Pi multiarch folder the old hand list lacked").toContain("/usr/lib/aarch64-linux-gnu/lv2");
   });
 
   it("postinst scans on triggered and debian/rules installs the script where postinst calls it", () => {
@@ -88,8 +93,12 @@ describe("the package wiring", () => {
   it("the rpm file triggers cover the same folders, on install and on removal, and the script ships", () => {
     const spec = read("packaging/plugin-qualification.spec");
     for (const kind of ["transfiletriggerin", "transfiletriggerpostun"]) {
-      expect(spec).toContain(`%${kind} -- ${FOLDERS.join(" ")}\n%{_libexecdir}/%{tool}/trigger-scan\n`);
+      expect(spec).toContain(`%${kind} -- %{plugin_dirs}\n%{_libexecdir}/%{tool}/trigger-scan\n`);
     }
+    // %{plugin_dirs} is watch-lists.mjs --folders, and a build without the domain stops by name
+    expect(spec).toMatch(/^%global plugin_dirs %\(.*node "\$w" --folders .*\)$/m);
+    expect(spec).toContain("test '%{plugin_dirs}' != /NO-SEARCH-PATHS-DOMAIN ||");
+    expect(render(["--folders"])).toBe(`${FOLDERS.join(" ")}\n`);
     expect(spec).toContain("packaging/trigger-scan.sh %{buildroot}%{_libexecdir}/%{tool}/trigger-scan");
   });
 });

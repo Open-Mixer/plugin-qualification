@@ -3,7 +3,7 @@
 # the commands and their directories keep the tool's name
 %global tool plugin-qualify
 Name: plugin-qualification
-Version:        0.26.1
+Version:        0.27.1
 Release: %{?omx_build}%{!?omx_build:1}%{?dist}
 License: GPL-3.0-or-later
 Summary: Find out whether an audio plugin is safe to run in a live mixing console
@@ -13,6 +13,11 @@ Provides: plugin-qualify = %{version}-%{release}
 URL: https://github.com/Open-Mixer/plugin-qualification
 
 Source0: %{url}/archive/v%{version}/%{name}-%{version}.tar.gz
+
+# the system folders of the declared search paths (plugin-hostd-protocol's domain search-paths), written by
+# packaging/watch-lists.mjs at build: the file triggers below name them, and none is typed here. Read from the tree, else
+# from the source tarball; without the domain the build stops in %%build
+%global plugin_dirs %(w=packaging/watch-lists.mjs; t='%{_sourcedir}/%{name}-%{version}.tar.gz'; if [ ! -f "$w" ] && [ -f "$t" ] && tar -xzOf "$t" '%{name}-%{version}/packaging/watch-lists.mjs' > '%{_sourcedir}/watch-lists.mjs' 2>/dev/null; then w='%{_sourcedir}/watch-lists.mjs'; fi; node "$w" --folders 2>/dev/null || echo /NO-SEARCH-PATHS-DOMAIN)
 
 BuildRequires: nodejs >= 18
 BuildRequires: npm
@@ -28,6 +33,8 @@ BuildRequires: pkgconfig(lilv-0)
 BuildRequires: pkgconfig(lv2)
 BuildRequires: pkgconfig(plugin-db)
 BuildRequires: pkgconfig(plugin-hostd-protocol)
+# the declared search paths the file triggers and the path unit are written from (packaging/watch-lists.mjs)
+BuildRequires: plugin-hostd-protocol-contract
 # omx-contract-devel also carries the contract directory's installer (make install-contract) and %%{omx_contract_dir}
 BuildRequires: pkgconfig(omx-contract)
 # the omx-contract module packaging/build.sh links in place of the registry's and bundles beside the package (%{_prefix}/lib/omx-contract)
@@ -43,6 +50,8 @@ BuildRequires: nodejs-plugin-hostd-protocol
 
 Requires: nodejs >= 18
 Requires: python3
+# the steps on private JACK servers take their turn under its lock (src/private-server-lock.ts)
+Requires: /usr/bin/flock
 # the program reads the qualification domain at start-up: this package's own, shipped by its contract package
 Requires: plugin-qualification-contract = %{version}-%{release}
 # the running-history keys the adjustment reads (src/history-domain.ts) are plugin-hostd's domain plugin-hostd/history
@@ -111,21 +120,24 @@ Requires: plugin-hostd-protocol-contract
 Requires: plugin-db-contract
 Requires: omx-clap-contract
 Requires: omx-contract
-# plugin-hostd-contract shipped the domain below 0.26.0 (packaging/deps.txt, the moved: row)
-Conflicts: plugin-hostd-contract < 0.26.0
+# plugin-hostd-contract shipped the domain machine below 0.27.0, and qualification below 0.26.0 (packaging/deps.txt, the
+# moved: row)
+Conflicts: plugin-hostd-contract < 0.27.0
 
 %description -n plugin-qualification-contract
 plugin-qualification's package of omx-contract's contract directory: the
 domain qualification (what a qualification measures and records, the words
-the engine refuses with, and the groups and steps of a behaviour run) with its
-catalogs, under %{omx_contract_dir}/qualification. A program that reads them
-at run time depends on this package.
+the engine refuses with, and the groups and steps of a behaviour run) and the
+domain machine (the machine a figure was taken on), each with its catalogs,
+under %{omx_contract_dir}/qualification and %{omx_contract_dir}/machine. A
+program that reads them at run time depends on this package.
 Its documentation is on openmixer.org.
 
 %prep
 %autosetup
 
 %build
+test '%{plugin_dirs}' != /NO-SEARCH-PATHS-DOMAIN || { echo "no search-paths domain: install plugin-hostd-protocol-contract (packaging/watch-lists.mjs)" >&2; exit 1; }
 %make_build -C native
 
 %install
@@ -133,8 +145,9 @@ PREFIX=%{_prefix} packaging/build.sh %{buildroot} %{_prefix}/lib
 %make_install -C native LIBEXECDIR=%{_libexecdir}/%{tool}
 install -d %{buildroot}%{_unitdir} %{buildroot}%{_presetdir} %{buildroot}%{_systemdgeneratordir}
 install -m 0755 packaging/systemd/plugin-qualify-sync-generator %{buildroot}%{_systemdgeneratordir}/
-install -m 0644 packaging/systemd/plugin-qualify-sync.service packaging/systemd/plugin-qualify-sync.timer \
-  packaging/systemd/plugin-qualify-sync.path %{buildroot}%{_unitdir}/
+install -m 0644 packaging/systemd/plugin-qualify-sync.service packaging/systemd/plugin-qualify-sync.timer %{buildroot}%{_unitdir}/
+# the path unit watches the declared system folders, written into the template before its Unit= line
+node packaging/watch-lists.mjs --path-unit packaging/systemd/plugin-qualify-sync.path > %{buildroot}%{_unitdir}/plugin-qualify-sync.path
 install -m 0644 packaging/systemd/80-plugin-qualify.preset %{buildroot}%{_presetdir}/
 # the quick-check runner (plugin-qualification#221): a user service, since plugin-hostd runs as the console's user
 install -D -m 0644 packaging/systemd/plugin-qualify-spool.service %{buildroot}%{_userunitdir}/plugin-qualify-spool.service
@@ -148,26 +161,30 @@ install -m 0755 packaging/trigger-scan.sh %{buildroot}%{_libexecdir}/%{tool}/tri
 install -d %{buildroot}%{_datadir}/%{tool}/catalogs
 install -m 0644 catalogs/*.json %{buildroot}%{_datadir}/%{tool}/catalogs/
 rm -r %{buildroot}%{_prefix}/lib/node_modules/@openmixer/plugin-qualification/catalogs
-# the qualification domain, as the package plugin-qualification of omx-contract's contract directory
+# the qualification and machine domains, as the package plugin-qualification of omx-contract's contract directory
 %make_build install-contract DESTDIR=%{buildroot} PREFIX=%{_prefix}
 
-# the preset enables the timer and the path unit; nothing here runs a sweep: the timer fires at the next boot,
-# and the path unit, armed once the transaction is over, waits for a minute of quiet before its first run
+# the preset enables the timer and the path unit, and posttrans arms both; nothing here runs a sweep: the timer fires
+# five minutes after its start, and the path unit waits for a change and a minute of quiet before its first run
 %post
 systemd-tmpfiles --create %{_tmpfilesdir}/plugin-qualify.conf >/dev/null 2>&1 || :
 %systemd_post plugin-qualify-sync.timer plugin-qualify-sync.path
 %systemd_user_post plugin-qualify-spool.service
 
 %posttrans
-if [ -d /run/systemd/system ] && systemctl -q is-enabled plugin-qualify-sync.path 2>/dev/null; then
-  systemctl start plugin-qualify-sync.path >/dev/null 2>&1 || :
+if [ -d /run/systemd/system ]; then
+  # systemd may still hold the timer of the version before, whose first run was counted from the boot
+  systemctl daemon-reload >/dev/null 2>&1 || :
+  for unit in plugin-qualify-sync.path plugin-qualify-sync.timer; do
+    if systemctl -q is-enabled "$unit" 2>/dev/null; then systemctl start "$unit" >/dev/null 2>&1 || :; fi
+  done
 fi
 
-# a plugin package installed, upgraded or removed in a standard folder: one scan per transaction
-%transfiletriggerin -- /usr/lib/lv2 /usr/lib64/lv2 /usr/local/lib/lv2 /usr/lib/clap /usr/lib64/clap
+# a plugin package installed, upgraded or removed in a declared system folder: one scan per transaction
+%transfiletriggerin -- %{plugin_dirs}
 %{_libexecdir}/%{tool}/trigger-scan
 
-%transfiletriggerpostun -- /usr/lib/lv2 /usr/lib64/lv2 /usr/local/lib/lv2 /usr/lib/clap /usr/lib64/clap
+%transfiletriggerpostun -- %{plugin_dirs}
 %{_libexecdir}/%{tool}/trigger-scan
 
 %preun
@@ -205,8 +222,9 @@ fi
 %dir %{_datadir}/%{tool}/catalogs
 
 %files -n plugin-qualification-contract
-# the domain, and the package plugin-qualification of the contract directory (its MANIFEST.json, which names the domain)
+# the domains, and the package plugin-qualification of the contract directory (its MANIFEST.json, which names them)
 %{omx_contract_dir}/qualification/
+%{omx_contract_dir}/machine/
 %{omx_contract_dir}/plugin-qualification/
 
 # BEGIN langpacks: generated by langpacks.py, do not edit
@@ -314,6 +332,36 @@ the English source sentence.
 # END langpacks
 
 %changelog
+* Thu Dec 24 2026 Pau Aliagas <linuxnow@gmail.com> - 0.27.1-1
+- A plugin whose file changed keeps its old qualification record until the new
+  file has a measured one in the store. Before, a file that could not be
+  measured lost the old record and got none.
+- A plugin that is uninstalled takes its records of both offers with it.
+  Before, those of the other offer stayed.
+
+* Wed Dec 23 2026 Pau Aliagas <linuxnow@gmail.com> - 0.27.0-1
+- plugin-qualification-contract ships the machine domain, the words of the
+  machine a figure was taken on. It came from plugin-hostd-contract until
+  now, so a machine with the qualification store and no plugin-hostd had
+  records it could not read.
+- It takes the files over from plugin-hostd-contract below 0.27.0.
+- The lowest clock band of the machine domain is 0-1.5GHz (it was <1.5GHz,
+  which is no word of a contract); its number is the same.
+- The qualify domain names its owner by the package's name and lists its
+  codes in their order.
+- make contract-ratchet is one run over the whole tree (omx-contract
+  0.32.0).
+
+* Tue Dec 22 2026 Pau Aliagas <linuxnow@gmail.com> - 0.26.2-1
+- The qualification domain is 0.3.0: its descriptions are prose of meaning only,
+  as omx-contract's description grammar reads them, a code kind's parameter is
+  its x-param, and the latency line is one scalar the judge reads from it.
+- A record put in the store names its run's depth and load, as the writer
+  requires since user_version 6.
+- The measurer reads the declared sample rates from omx-dsp's definitions.h,
+  which carries them from 0.37.0.
+- The install check names this package's own file lists.
+
 * Sat Dec 19 2026 Pau Aliagas <linuxnow@gmail.com> - 0.26.1-1
 - The container tests read the qualification domain this package ships and
   link the installed identity codec; 0.26.0 was tagged before these fixes.

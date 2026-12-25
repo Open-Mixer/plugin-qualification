@@ -79,7 +79,7 @@ function stateOf(dir: string, pin: PinEntry): SyncState {
         format: "lv2",
         root: dir,
         files: pin.integrity.files ?? [],
-        plugins: [{ uri: URI, outcome: "qualified", pin, record: "" }],
+        plugins: [{ uri: URI, outcome: "qualified", pin }],
         qualifiedAt: "2026-10-29T00:00:00.000Z",
         seconds: 1,
       },

@@ -10,6 +10,10 @@
  *   clap-qualify --json <path>...      the scan (below), the document the CLAP loader reads
  *   clap-qualify --asks-thread-pool <path.clap> <id>   whether the plugin offers clap.thread-pool, one JSON line
  *
+ * One instance is taken through every rate, as the CLAP spec allows a host to: deactivate, then activate at the next
+ * rate. A plugin that crashes there ends the run (probe.crashed, its signal in the probe's ends), the rates it went
+ * between named on stderr: a defect of the plugin, never measured around in a new instance.
+ *
  * Per rate the plugin is activated, its latency read, an impulse run through `process()` to see
  * where it lands, and then every parameter is swept across its range through events while noise
  * plays in. Under LD_PRELOAD=rt_interpose.so the interposer counts the allocations, locks and
@@ -46,8 +50,15 @@
  * the call and nothing more, event-registry answers false (no event space beyond the core one),
  * and note-ports answers every dialect the prober itself speaks.
  *
+ * Before its measurement each plugin takes the state check (state-restore.h), in a child of its own: every parameter
+ * set away from its default and the state saved, restored into a fresh instance at the first rate (every parameter
+ * compared, then a short render where the plugin renders the same twice) and into one activated at another rate (the
+ * next rate given, else the first declared rate that is not the first), every parameter compared again. The line
+ * carries it as `stateRestore`, its stage and a reproducer when a state did not come back; plugin-hostd's probe writes
+ * it as the step `state-restore`. `--state-restore` takes the check alone: the reproducer the line carries.
+ *
  * Exit status: 0 every plugin was measured, 2 usage, or the file or the plugin could not be loaded
- * (the line still prints with what was read).
+ * (the line still prints with what was read); with --state-restore, 1 when a state did not come back.
  */
 #define _GNU_SOURCE
 #include <assert.h>
@@ -71,10 +82,12 @@
 #include <clap/clap.h>
 #include <plugin-db/pin.h>
 #include <plugin-hostd-protocol/surface.h>
+#include <omx-contract/check.h>
 #include <omx-contract/json_write.h>
 
 #include "pool-host.h"
 #include "rt-interpose.h"
+#include "state-restore.h"
 
 #define MAX_RATES 16
 #define MAX_PORTS 16
@@ -1206,40 +1219,52 @@ static void footprint_rate(const clap_plugin_factory_t *factory, const clap_plug
 
 /* ---- JSON ---- */
 
+/* the state check of the plugin the line is about (state-restore.h), taken before its measurement */
+static struct state_restore g_state_check;
+
 /* where the JSON goes: stdout, or a scan child's pipe */
 static FILE *g_out;
 static void fputc_out(int c) { fputc(c, g_out); }
 
-
-static int utf8_length(const unsigned char *s) {
-  if (s[0] < 0x80) return 1;
-  if (s[0] >= 0xC2 && s[0] <= 0xDF && (s[1] & 0xC0) == 0x80) return 2;
-  if (s[0] >= 0xE0 && s[0] <= 0xEF && (s[1] & 0xC0) == 0x80 && (s[2] & 0xC0) == 0x80)
-    return (s[0] == 0xE0 && s[1] < 0xA0) || (s[0] == 0xED && s[1] >= 0xA0) ? 0 : 3;
-  if (s[0] >= 0xF0 && s[0] <= 0xF4 && (s[1] & 0xC0) == 0x80 && (s[2] & 0xC0) == 0x80 && (s[3] & 0xC0) == 0x80)
-    return (s[0] == 0xF0 && s[1] < 0x90) || (s[0] == 0xF4 && s[1] >= 0x90) ? 0 : 4;
+/**
+ * The length of the UTF-8 sequence at the head of a string, by plugin-hostd-protocol's one check (phd_utf8_valid).
+ * PRE: `s` is a NUL-terminated string and not empty.
+ * POST: 1 to 4, the bytes of the one sequence `s` begins with, or 0 when it begins with none.
+ */
+static size_t utf8_length(const char *s) {
+  char head[5] = {0};
+  assert(s != NULL && *s != '\0');
+  /* no proper head of a sequence is UTF-8 by itself, so the first head that is one is the sequence */
+  for (size_t n = 1; n < sizeof head && s[n - 1] != '\0'; n++) {
+    head[n - 1] = s[n - 1];
+    if (phd_utf8_valid(head)) {
+      OMXC_POST(n == strlen(head));
+      return n;
+    }
+  }
   return 0;
 }
 
-/* a JSON string, each byte spelled by omx-contract's one writer (<omx-contract/json_write.h>); a byte that is no
- * UTF-8 becomes ? */
+/**
+ * A JSON string, each byte spelled by omx-contract's one writer (<omx-contract/json_write.h>); a byte that is no UTF-8
+ * becomes ?.
+ * PRE: g_out is open; `s` is a NUL-terminated string, or NULL, which is written as "".
+ * POST: one quoted literal of UTF-8 is written to g_out.
+ */
 static void put_string(const char *s) {
-  const unsigned char *p = (const unsigned char *)(s ? s : "");
+  const char *p = s ? s : "";
   char esc[OMX_JSON_ESCAPE_MAX];
+  assert(g_out != NULL);
   fputc_out('"');
   while (*p) {
-    const int n = utf8_length(p);
-    if (n == 0) {
-      fputc_out('?');
-      p++;
-    } else if (n > 1) {
-      fwrite(p, 1, (size_t)n, g_out);
-      p += n;
-    } else {
-      fwrite(esc, 1, omx_json_escape_byte(*p, esc), g_out);
-      p++;
-    }
+    const size_t n = utf8_length(p);
+    if (n > 1)
+      fwrite(p, 1, n, g_out);
+    else
+      fwrite(esc, 1, omx_json_escape_byte(n ? (unsigned char)*p : '?', esc), g_out);
+    p += n ? n : 1;
   }
+  OMXC_POST(*p == '\0');
   fputc_out('"');
 }
 
@@ -1377,7 +1402,15 @@ static void put_cost(const struct facts *f, uint32_t frames) {
   fprintf(g_out, "}}");
 }
 
+/**
+ * Writes one plugin's facts into the open line: the state check, the CLAP facts, the real-time sweep and the cost.
+ * PRE: `d` and `f` are given and `frames` is above 0.
+ * POST: none: the line stays open for put_integrity, and its caller closes it.
+ */
 static void put_facts(const clap_plugin_descriptor_t *d, const struct facts *f, uint32_t frames) {
+  OMXC_PRE(d && f && frames > 0);
+  fprintf(g_out, ",\"stateRestore\":");
+  state_restore_emit(g_out, &g_state_check, put_string);
   fprintf(g_out, ",\"clap\":{\"mainInputChannels\":%u,\"mainOutputChannels\":%u,\"sidechainInputs\":%u,\"features\":", f->main_in,
          f->main_out, f->sidechains);
   put_strings(d->features, count_strings(d->features));
@@ -1912,31 +1945,33 @@ static uint32_t param_rows(const clap_plugin_t *p, struct param_row *rows)
   return n_rows;
 }
 
-/* Each rate is judged in an instance of its own, made for it, as a host at a fixed rate makes one: the instance before is
- * destroyed and a new one made and initialised, and the rows of its parameters read again. A plugin that cannot be made
- * again leaves *ok 0 and NULL. A host whose rate changes recreates the instance, carrying its state, so one instance
- * activated again at another rate is not what a rate is judged by. */
-static const clap_plugin_t *instance_for_rate(const clap_plugin_factory_t *factory, const clap_plugin_descriptor_t *d,
-                                              const clap_plugin_t *before, struct param_row *rows, uint32_t *n_rows, int *ok)
+/**
+ * Before an arm activates the one instance at a rate other than the one it was last activated at: one line on
+ * stderr, so a plugin that crashes there (the run then ends probe.crashed, its signal in the probe's ends) is named
+ * in the probe's log with the rates it went between. The CLAP spec allows this reactivation; a crash in it is the
+ * plugin's.
+ * PRE: `d` and `last` are given and `rate` is above 0.
+ * POST: `*last` is `rate`.
+ */
+static void reactivating(const clap_plugin_descriptor_t *d, double *last, double rate)
 {
-  const clap_plugin_t *p;
-
-  if (before) before->destroy(before);
-  p = factory->create_plugin(factory, &g_clap_host, d->id);
-  if (!p || !p->init(p)) {
-    if (p) p->destroy(p);
-    g_host.plugin = NULL;
-    *ok = 0;
-    return NULL;
-  }
-  g_host.plugin = p;
-  g_host.plugin_thread_pool = p->get_extension(p, CLAP_EXT_THREAD_POOL);
-  *n_rows = param_rows(p, rows);
-  return p;
+  OMXC_PRE(d && last && rate > 0);
+  if (*last != 0.0 && *last != rate)
+    fprintf(stderr, "clap-qualify: %s: activating again at %.0f Hz after %.0f Hz (deactivate, then activate, as the CLAP spec allows)\n",
+            d->id, rate, *last);
+  fflush(stderr);
+  *last = rate;
+  OMXC_POST(*last == rate);
 }
 
+/**
+ * Qualifies one plugin of the file: every measurement of the run, written as one line.
+ * PRE: every pointer is given and the run names at least one rate and a block length.
+ * POST: 0, or 2 when the plugin could not be run; the line is written in both cases.
+ */
 static int qualify_plugin(const clap_plugin_factory_t *factory, const clap_plugin_descriptor_t *d, const char *path,
                           const char *sha256, const struct options *o) {
+  OMXC_PRE(factory && d && path && sha256 && o && o->n_rates > 0 && o->frames > 0);
   static struct param_row rows[MAX_PARAMS];
   struct facts f;
   memset(&f, 0, sizeof f);
@@ -1982,6 +2017,7 @@ static int qualify_plugin(const clap_plugin_factory_t *factory, const clap_plugi
     return 2;
   }
   f.headless_ok = 1;
+  double last_rate = 0.0;
   probe_mark_instantiated(); /* before the interposer is reset: the mark is never one of the counts */
   g_host.plugin = p;
   g_host.plugin_thread_pool = p->get_extension(p, CLAP_EXT_THREAD_POOL);
@@ -2001,7 +2037,7 @@ static int qualify_plugin(const clap_plugin_factory_t *factory, const clap_plugi
     f.latency_note = note_dialect(p, &clap_d, &midi_d) ? (clap_d ? 0 : 1) : -1;
   }
   for (uint32_t r = 0; r < o->n_rates && f.headless_ok; r++) {
-    if (r > 0 && !(p = instance_for_rate(factory, d, p, rows, &n_rows, &f.headless_ok))) break;
+    reactivating(d, &last_rate, o->rates[r]);
     measure_rate(p, o->rates[r], o->frames, o->blocks, rows, n_rows, f.interposer ? &ip : NULL, &f, r);
   }
   if (f.interposer) {
@@ -2030,7 +2066,7 @@ static int qualify_plugin(const clap_plugin_factory_t *factory, const clap_plugi
   if (f.note_dialect) {
     if (f.interposer) ip.reset();
     for (uint32_t r = 0; r < o->n_rates && f.headless_ok; r++) {
-      if (!(p = instance_for_rate(factory, d, p, rows, &n_rows, &f.headless_ok))) break;
+      reactivating(d, &last_rate, o->rates[r]);
       note_sweep_rate(p, o->rates[r], o->frames, o->blocks, clap_dialect, midi_too, f.interposer ? &ip : NULL, &f);
     }
     if (f.interposer) {
@@ -2060,10 +2096,10 @@ static int qualify_plugin(const clap_plugin_factory_t *factory, const clap_plugi
       f.cost[r].unmeasured = "not-attempted", f.cost[r].detail = "a run with a thread pool counts what the tasks do and times nothing";
       continue;
     }
-    if (!(p = instance_for_rate(factory, d, p, rows, &n_rows, &f.headless_ok))) break;
+    reactivating(d, &last_rate, o->rates[r]);
     cost_rate(p, o->rates[r], o->frames, o->blocks, rows, n_rows, clap_dialect, o, &f, r);
   }
-  if (p) p->destroy(p);
+  p->destroy(p);
   if (o->pool_helpers) pool_stop();
   put_head(d->id, path, sha256);
   put_facts(d, &f, o->frames);
@@ -2075,7 +2111,9 @@ static int qualify_plugin(const clap_plugin_factory_t *factory, const clap_plugi
   }
   put_integrity(o->path, d->version, sha256, &pin);
   fprintf(g_out, "}\n");
-  return f.headless_ok ? 0 : 2;
+  const int status = f.headless_ok ? 0 : 2;
+  OMXC_POST(status == 0 || status == 2);
+  return status;
 }
 
 static int parse_u32(const char *s, uint32_t *out) {
@@ -2115,14 +2153,22 @@ static int parse_offer(const char *s) {
   return rc;
 }
 
+/**
+ * Prints how the program is called.
+ * PRE: `name` is given.
+ * POST: none: always 2, the exit status of a refused command line.
+ */
 static int usage(const char *name) {
+  OMXC_PRE(name);
   fprintf(stderr,
           "usage: %s --rates <r,...> [--block <frames>] [--blocks <n>] [--offer <ext,...>] [--probe-notes <n>] [--hold <n>] [--curve <n,...>]\n"
           "          [--pool <helpers>]   (helper threads for clap.thread-pool, 1 to " STR(POOL_HELPERS_MAX) ")\n"
           "          <path.clap> [<id>]   (--probe-notes and --hold: 1 to " STR(NOTE_KEYS_MAX) " notes)\n"
           "       %s --json <path>...   (the scan: a .clap file, or a directory searched for them)\n"
-          "       %s --asks-thread-pool <path.clap> <id>   (whether the plugin offers clap.thread-pool: {\"threadPool\":true|false})\n",
-          name, name, name);
+          "       %s --asks-thread-pool <path.clap> <id>   (whether the plugin offers clap.thread-pool: {\"threadPool\":true|false})\n"
+          "       %s --state-restore --rates <r>[,<other>] [--block <frames>] <path.clap> [<id>]   (the state check alone, one\n"
+          "          {\"id\",\"stateRestore\"} line per plugin; exit 1 when a state did not come back)\n",
+          name, name, name, name);
   return 2;
 }
 
@@ -2161,12 +2207,383 @@ static int asks_thread_pool(const char *path, const char *id) {
   return 0;
 }
 
+/* ---- the state check (state-restore.h) ---- */
+
+/* a state in memory: what the plugin wrote through clap_ostream, read back through clap_istream */
+struct state_blob {
+  unsigned char *data;
+  size_t len, cap, pos;
+  int cut; /* the plugin wrote past STATE_BLOB_MAX */
+};
+
+/**
+ * clap_ostream write: appends to the blob, and marks it cut instead of growing it past STATE_BLOB_MAX.
+ * PRE: the stream carries a blob, and `buffer` is given unless `size` is 0.
+ * POST: the blob holds no more than its room and no more than STATE_BLOB_MAX.
+ */
+static int64_t blob_write(const clap_ostream_t *stream, const void *buffer, uint64_t size) {
+  OMXC_PRE(stream && stream->ctx && (buffer || size == 0));
+  struct state_blob *b = stream->ctx;
+  if (b->len + size > STATE_BLOB_MAX) {
+    b->cut = 1;
+    return -1;
+  }
+  if (b->len + size > b->cap) {
+    size_t cap = b->cap ? b->cap : 4096;
+    while (cap < b->len + size) cap *= 2;
+    unsigned char *grown = realloc(b->data, cap);
+    if (!grown) return -1;
+    b->data = grown, b->cap = cap;
+  }
+  memcpy(b->data + b->len, buffer, size);
+  b->len += size;
+  OMXC_POST(b->len <= b->cap && b->len <= STATE_BLOB_MAX);
+  return (int64_t)size;
+}
+
+/**
+ * clap_istream read: the next bytes of the blob, 0 at its end.
+ * PRE: the stream carries a blob, and `buffer` is given unless `size` is 0.
+ * POST: the position never passes the end.
+ */
+static int64_t blob_read(const clap_istream_t *stream, void *buffer, uint64_t size) {
+  OMXC_PRE(stream && stream->ctx && (buffer || size == 0));
+  struct state_blob *b = stream->ctx;
+  const size_t n = b->len - b->pos < size ? b->len - b->pos : (size_t)size;
+  memcpy(buffer, b->data + b->pos, n);
+  b->pos += n;
+  OMXC_POST(b->pos <= b->len);
+  return (int64_t)n;
+}
+
+/**
+ * A parameter as the check names it: its name and its id.
+ * PRE: `p` and `out` are given and `size` is above 0.
+ * POST: `out` holds a name that is not empty.
+ */
+static void state_param_name(const clap_plugin_t *p, clap_id id, char *out, size_t size) {
+  OMXC_PRE(p && out && size > 0);
+  const clap_plugin_params_t *params = p->get_extension(p, CLAP_EXT_PARAMS);
+  const uint32_t n = params ? params->count(p) : 0;
+  for (uint32_t i = 0; i < n; i++) {
+    clap_param_info_t info;
+    memset(&info, 0, sizeof info);
+    if (params->get_info(p, i, &info) && info.id == id) {
+      snprintf(out, size, "%.100s (id %u)", info.name, id);
+      return;
+    }
+  }
+  snprintf(out, size, "id %u", id);
+  OMXC_POST(out[0] != '\0');
+}
+
+/**
+ * A fresh instance, the host's own; NULL when create or init fails.
+ * PRE: `factory` and `d` are given.
+ * POST: an instance returned is the one the host answers for.
+ */
+static const clap_plugin_t *state_instance(const clap_plugin_factory_t *factory, const clap_plugin_descriptor_t *d) {
+  OMXC_PRE(factory && d);
+  const clap_plugin_t *p = factory->create_plugin(factory, &g_clap_host, d->id);
+  if (p && !p->init(p)) {
+    p->destroy(p);
+    return NULL;
+  }
+  if (p) {
+    g_host.plugin = p;
+    g_host.plugin_thread_pool = p->get_extension(p, CLAP_EXT_THREAD_POOL);
+  }
+  OMXC_POST(p == NULL || g_host.plugin == p);
+  return p;
+}
+
+/**
+ * The state restored into `p`; 0 when the plugin refused it.
+ * PRE: `p` and `b` are given.
+ * POST: the plugin read no further than the blob's end.
+ */
+static int state_load(const clap_plugin_t *p, struct state_blob *b) {
+  OMXC_PRE(p && b);
+  const clap_plugin_state_t *st = p->get_extension(p, CLAP_EXT_STATE);
+  clap_istream_t in = { b, blob_read };
+  b->pos = 0;
+  const int r = st && st->load(p, &in);
+  OMXC_POST(b->pos <= b->len);
+  return r;
+}
+
+/**
+ * The fixed render: activated at `rate`, reset, STATE_RENDER_BLOCKS blocks of seeded noise on every input, every
+ * output kept in `out` (frames x outputs, in order); the samples kept, 0 when the plugin could not be run.
+ * PRE: `p` and `out` are given and `frames` is above 0.
+ * POST: no more than `cap` samples are kept.
+ */
+static size_t state_render(const clap_plugin_t *p, double rate, uint32_t frames, float *out, size_t cap) {
+  OMXC_PRE(p && out && frames > 0);
+  const clap_plugin_audio_ports_t *ports = p->get_extension(p, CLAP_EXT_AUDIO_PORTS);
+  struct port_set ins, outs;
+  uint32_t main_in = 0, main_out = 0, others = 0;
+  size_t kept = 0;
+  if (ports_open(p, ports, true, frames, &ins, &main_in, &others) != 0 || ports_open(p, ports, false, frames, &outs, &main_out, &others) != 0 ||
+      !p->activate(p, rate, frames, frames)) {
+    ports_close(&ins);
+    ports_close(&outs);
+    return 0;
+  }
+  if (p->start_processing && !p->start_processing(p)) {
+    p->deactivate(p);
+    ports_close(&ins);
+    ports_close(&outs);
+    return 0;
+  }
+  if (p->reset) p->reset(p);
+  int64_t steady = 0;
+  uint32_t seed = 0x737461u;
+  for (uint32_t b = 0; b < STATE_RENDER_BLOCKS; b++) {
+    for (uint32_t k = 0; k < ins.count; k++)
+      for (uint32_t c = 0; c < ins.buf[k].channel_count; c++)
+        for (uint32_t i = 0; i < frames; i++) {
+          seed = seed * 1664525u + 1013904223u;
+          ins.chan[k][c][i] = ((float)(seed >> 8) / 16777216.0f - 0.5f) * 0.5f;
+        }
+    g_in.count = 0;
+    run_block(p, &ins, &outs, frames, &steady, NULL);
+    for (uint32_t k = 0; k < outs.count; k++)
+      for (uint32_t c = 0; c < outs.buf[k].channel_count; c++)
+        for (uint32_t i = 0; i < frames && kept < cap; i++) out[kept++] = outs.chan[k][c][i];
+  }
+  if (p->stop_processing) p->stop_processing(p);
+  p->deactivate(p);
+  ports_close(&ins);
+  ports_close(&outs);
+  OMXC_POST(kept <= cap);
+  return kept;
+}
+
+/**
+ * The largest distance between two renders of `n` samples; infinite when a sample of either is not finite.
+ * PRE: both renders are given unless `n` is 0.
+ * POST: never below 0.
+ */
+static double state_max_diff(const float *a, const float *b, size_t n) {
+  OMXC_PRE((a && b) || n == 0);
+  double worst = 0.0;
+  for (size_t i = 0; i < n; i++) {
+    const double d = isfinite(a[i]) && isfinite(b[i]) ? fabs((double)a[i] - (double)b[i]) : INFINITY;
+    if (d > worst) worst = d;
+  }
+  OMXC_POST(worst >= 0.0);
+  return worst;
+}
+
+/**
+ * Every parameter of `p` against the values saved; the first that did not come back fails the check at `stage`.
+ * PRE: `p` and `s` are given, and `rows` and `saved` hold `n` parameters.
+ * POST: 1 only when the check has lost nothing.
+ */
+static int state_compare(const clap_plugin_t *p, const struct param_row *rows, const double *saved, uint32_t n, const char *stage, double rate,
+                         struct state_restore *s, uint32_t *compared) {
+  OMXC_PRE(p && s && ((rows && saved) || n == 0));
+  const clap_plugin_params_t *params = p->get_extension(p, CLAP_EXT_PARAMS);
+  state_stage(s, stage, rate);
+  for (uint32_t k = 0; k < n; k++) {
+    double now = 0.0;
+    if (!params || !params->get_value(p, rows[k].id, &now) || !state_same(saved[k], now, rows[k].max - rows[k].min)) {
+      s->outcome = STATE_LOST;
+      state_param_name(p, rows[k].id, s->param, sizeof s->param);
+      s->has_values = 1, s->saved = saved[k], s->restored = now;
+      snprintf(s->detail, sizeof s->detail, "%.100s did not come back at %.20s: saved %.9g, restored %.9g", s->param, stage, saved[k], now);
+      return 0;
+    }
+    if (compared) ++*compared;
+  }
+  OMXC_POST(s->outcome != STATE_LOST);
+  return 1;
+}
+
+struct state_job {
+  const clap_plugin_factory_t *factory;
+  const clap_plugin_descriptor_t *d;
+  uint32_t frames;
+};
+
+/**
+ * The check itself, in the child (state_restore_in_child): `s` holds the rates and the reproducer on entry.
+ * PRE: `ctx` is a job, and `s` holds a rate.
+ * POST: a check that reached its last stage is ok or lost.
+ */
+static void state_check(void *ctx, struct state_restore *s) {
+  OMXC_PRE(ctx && s && s->rate > 0);
+  const struct state_job *job = ctx;
+  static struct param_row rows[MAX_PARAMS];
+  static double saved[MAX_PARAMS];
+  struct state_blob blob = { 0 };
+  const size_t cap = (size_t)STATE_RENDER_BLOCKS * job->frames * MAX_PORTS * 2u;
+  float *render_a = calloc(cap, sizeof(float)), *render_b = calloc(cap, sizeof(float)), *render_c = calloc(cap, sizeof(float));
+
+  state_stage(s, "set", s->rate);
+  const clap_plugin_t *a = state_instance(job->factory, job->d);
+  if (!a || !render_a || !render_b || !render_c) {
+    s->outcome = STATE_NOT_ATTEMPTED;
+    snprintf(s->detail, sizeof s->detail, a ? "no memory for the renders" : "create_plugin or init failed");
+    return;
+  }
+  const clap_plugin_state_t *st = a->get_extension(a, CLAP_EXT_STATE);
+  if (!st) {
+    s->outcome = STATE_NOT_ATTEMPTED;
+    snprintf(s->detail, sizeof s->detail, "the plugin offers no clap.state: it keeps nothing to restore");
+    a->destroy(a);
+    return;
+  }
+  /* every parameter away from its default, through flush as a host sets them on an inactive plugin */
+  const clap_plugin_params_t *params = a->get_extension(a, CLAP_EXT_PARAMS);
+  const uint32_t n = param_rows(a, rows);
+  for (uint32_t k = 0; k < n;) {
+    g_in.count = 0;
+    for (; k < n && g_in.count < EVENTS_MAX; k++) {
+      clap_event_param_value_t *e = &g_in.ev[g_in.count++].param;
+      memset(e, 0, sizeof *e);
+      e->header.size = sizeof *e;
+      e->header.space_id = CLAP_CORE_EVENT_SPACE_ID;
+      e->header.type = CLAP_EVENT_PARAM_VALUE;
+      e->param_id = rows[k].id;
+      e->cookie = rows[k].cookie;
+      e->note_id = -1, e->port_index = -1, e->channel = -1, e->key = -1;
+      e->value = state_away(rows[k].min, rows[k].max, rows[k].def, rows[k].stepped);
+    }
+    if (params && params->flush) params->flush(a, &g_in_events, &g_out_events);
+  }
+  g_in.count = 0;
+  /* the values the plugin holds now are what the state must give back */
+  for (uint32_t k = 0; k < n; k++)
+    if (!params || !params->get_value(a, rows[k].id, &saved[k])) saved[k] = rows[k].def;
+  /* the saved instance's render, then its state, saved active as a host saves a running plugin */
+  const size_t kept_a = state_render(a, s->rate, job->frames, render_a, cap);
+  state_stage(s, "save", s->rate);
+  clap_ostream_t out = { &blob, blob_write };
+  const int saving_active = a->activate(a, s->rate, job->frames, job->frames);
+  const int wrote = st->save(a, &out) ? 1 : 0;
+  if (saving_active) a->deactivate(a);
+  a->destroy(a);
+  if (!wrote) {
+    s->outcome = STATE_LOST;
+    snprintf(s->detail, sizeof s->detail, blob.cut ? "the plugin wrote a state larger than %u bytes" : "clap.state save returned false",
+             (unsigned)STATE_BLOB_MAX);
+    return;
+  }
+
+  /* a fresh instance at the same rate: every parameter, then the render */
+  state_stage(s, "restore", s->rate);
+  const clap_plugin_t *b = state_instance(job->factory, job->d);
+  if (!b || !state_load(b, &blob)) {
+    s->outcome = STATE_LOST;
+    snprintf(s->detail, sizeof s->detail, b ? "clap.state load returned false on the state the plugin saved" : "create_plugin or init failed for the restore");
+    if (b) b->destroy(b);
+    return;
+  }
+  if (!state_compare(b, rows, saved, n, "params", s->rate, s, &s->params)) {
+    b->destroy(b);
+    return;
+  }
+  state_stage(s, "render", s->rate);
+  const size_t kept_b = state_render(b, s->rate, job->frames, render_b, cap);
+  b->destroy(b);
+  /* the render is compared only where a second restored instance renders the same as the first */
+  const clap_plugin_t *c = state_instance(job->factory, job->d);
+  size_t kept_c = 0;
+  if (c && state_load(c, &blob)) kept_c = state_render(c, s->rate, job->frames, render_c, cap);
+  if (c) c->destroy(c);
+  if (kept_a && kept_a == kept_b && kept_b == kept_c) {
+    const double noise = state_max_diff(render_b, render_c, kept_b);
+    s->render_max_diff = state_max_diff(render_a, render_b, kept_a);
+    if (noise > STATE_RENDER_TOLERANCE) {
+      s->render = STATE_RENDER_NONDETERMINISTIC, s->render_max_diff = noise;
+    } else if (s->render_max_diff > STATE_RENDER_TOLERANCE) {
+      s->render = STATE_RENDER_DIFFERS;
+      s->outcome = STATE_LOST;
+      snprintf(s->detail, sizeof s->detail, "every parameter came back, the render did not: %.9g apart at most", s->render_max_diff);
+      return;
+    } else {
+      s->render = STATE_RENDER_SAME;
+    }
+  }
+
+  /* a fresh instance at another rate: the state restored, the instance activated there, every parameter */
+  state_stage(s, "restore-at-rate", s->other_rate);
+  const clap_plugin_t *r = state_instance(job->factory, job->d);
+  if (!r || !state_load(r, &blob)) {
+    s->outcome = STATE_LOST;
+    snprintf(s->detail, sizeof s->detail, "clap.state load refused the state before the instance ran at %.0f Hz", s->other_rate);
+    if (r) r->destroy(r);
+    return;
+  }
+  const int active = r->activate(r, s->other_rate, job->frames, job->frames);
+  const int same = state_compare(r, rows, saved, n, "params-at-rate", s->other_rate, s, NULL);
+  if (active) r->deactivate(r);
+  r->destroy(r);
+  if (same) {
+    s->outcome = STATE_OK;
+    s->stage[0] = 0, s->stage_rate = 0;
+  }
+  free(blob.data);
+  OMXC_POST(s->outcome == STATE_OK || s->outcome == STATE_LOST);
+}
+
+/**
+ * The check of one plugin, from a child of its own; the reproducer is this program's own invocation of it.
+ * PRE: every pointer is given and the run names at least one rate.
+ * POST: the outcome is one of enum state_outcome.
+ */
+static void state_restore_run(const clap_plugin_factory_t *factory, const clap_plugin_descriptor_t *d, const struct options *o,
+                              const char *path, struct state_restore *s) {
+  OMXC_PRE(factory && d && o && path && s && o->n_rates > 0);
+  memset(s, 0, sizeof *s);
+  s->rate = o->rates[0];
+  s->other_rate = state_other_rate(s->rate, o->rates, o->n_rates);
+  snprintf(s->reproducer, sizeof s->reproducer, "clap-qualify --state-restore --rates %.0f,%.0f --block %u %s %s", s->rate, s->other_rate,
+           o->frames, path, d->id);
+  if (getenv("OMX_PROBE_MEMORY_ONLY")) {
+    snprintf(s->detail, sizeof s->detail, "a memory-only run takes the footprint alone");
+    return;
+  }
+  struct state_job job = { factory, d, o->frames };
+  s->outcome = STATE_NOT_ATTEMPTED;
+  state_restore_in_child(state_check, &job, s);
+  OMXC_POST(s->outcome >= STATE_NOT_ATTEMPTED && s->outcome <= STATE_TIMEOUT);
+}
+
+/**
+ * --state-restore: the check alone, one line per plugin, `{"id":..., "stateRestore":{...}}`; 1 when any was lost.
+ * PRE: `d` with its id and `s` are given.
+ * POST: 0 or 1.
+ */
+static int state_restore_line(const clap_plugin_descriptor_t *d, const struct state_restore *s) {
+  OMXC_PRE(d && d->id && s);
+  fprintf(g_out, "{\"id\":");
+  put_string(d->id);
+  fprintf(g_out, ",\"stateRestore\":");
+  state_restore_emit(g_out, s, put_string);
+  fprintf(g_out, "}\n");
+  const int r = s->outcome == STATE_OK || s->outcome == STATE_NOT_ATTEMPTED ? 0 : 1;
+  OMXC_POST(r == 0 || r == 1);
+  return r;
+}
+
+/**
+ * The program: the scan, the thread-pool question, the state check alone, or the qualification of the plugins of one
+ * file.
+ * PRE: the command line as C gives it, `argc` at least 1.
+ * POST: the exit status is 0, 1 (a state was lost) or 2 (refused, or a plugin could not be run).
+ */
 int main(int argc, char **argv) {
+  OMXC_PRE(argc >= 1 && argv != NULL);
   g_out = stdout;
   if (argc >= 2 && !strcmp(argv[1], "--json")) return scan(argc - 2, argv + 2);
   if (argc >= 2 && !strcmp(argv[1], "--asks-thread-pool")) return argc == 4 ? asks_thread_pool(argv[2], argv[3]) : usage(argv[0]);
   struct options o = { .n_rates = 0, .frames = 512, .blocks = 512 };
   int a = 1;
+  const int state_only = argc >= 2 && !strcmp(argv[1], "--state-restore");
+  if (state_only) a = 2;
   for (; a < argc && argv[a][0] == '-'; a += 2) {
     if (a + 1 >= argc) return usage(argv[0]);
     if (!strcmp(argv[a], "--rates")) {
@@ -2243,6 +2660,11 @@ int main(int argc, char **argv) {
     if (!d || !d->id || (o.id && strcmp(o.id, d->id))) continue;
     found = 1;
     fflush(g_out);
+    state_restore_run(factory, d, &o, path, &g_state_check);
+    if (state_only) {
+      if (state_restore_line(d, &g_state_check) != 0) status = 1;
+      continue;
+    }
     if (qualify_plugin(factory, d, path, sha256, &o) != 0) status = 2;
     fflush(g_out);
   }
@@ -2252,5 +2674,6 @@ int main(int argc, char **argv) {
     fprintf(stderr, "%s: %s holds no plugin%s%s\n", argv[0], path, o.id ? " " : "", o.id ? o.id : "");
     return 2;
   }
+  OMXC_POST(status >= 0 && status <= 2);
   return status;
 }

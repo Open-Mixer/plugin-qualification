@@ -6,6 +6,7 @@
  * other rule is the one classifier's.
  */
 import { HOST_BUDGETS } from "./qualify-declarations.js";
+import { DECLARED_CONFIGURED, DECLARED_OFFERED } from "./host-extensions.generated.js";
 
 // The profile's shape and its reader belong to the interchange (a document carries its
 // profiles, §3b), whose directory imports nothing from outside itself; they are re-exported here.
@@ -49,44 +50,19 @@ export const OMX_INPROCESS_FEATURES: readonly string[] = [
 ];
 
 /**
- * The CLAP host object's extensions — what the console's control-thread host provides to every
- * instance it hosts (CLAP hosting spec §5), and ALL the qualifier offers, so a plugin that needs
- * more fails `init` headless in qualification and reads `hosting.clap.headless-failed` rather
- * than on the desk. The list's home is the CLAP library — libomx-clap's own
- * `clap_host_extensions.h`, what its host object offers — and this is its mirror, held equal to the
- * header at the pinned omx-clap-host (by the console's conformance test), so the verdict never
- * promises more or less than the host provides. Nothing else: no `gui`.
+ * The CLAP host object's extensions: what the console's control-thread host provides to every instance it hosts (CLAP
+ * hosting spec §5), and ALL the qualifier offers, so a plugin that needs more fails `init` headless in qualification and
+ * reads `hosting.clap.headless-failed` rather than on the desk. Read, never written: the item OMX_CLAP_HOST_EXTENSIONS
+ * (`offered`) of omx-clap's domain omx-clap (tools/gen-host-extensions.mjs), the same item omx-clap renders its host_extensions.h from, so the verdict
+ * never promises more or less than the host provides (CSD-07). Nothing else: no `gui`.
  */
-export const OMX_CLAP_HOST_EXTENSIONS: readonly string[] = [
-  "clap.log",
-  "clap.thread-check",
-  "clap.latency",
-  "clap.params",
-  "clap.audio-ports",
-  "clap.state",
-  "clap.note-ports",
-  "clap.note-name",
-  "clap.voice-info",
-  "clap.event-registry",
-  "clap.timer-support",
-  "clap.posix-fd-support",
-  "clap.thread-pool",
-  "clap.tail",
-  "clap.surround/4",
-  "clap.ambisonic/3",
-  "clap.audio-ports-config",
-];
+export const OMX_CLAP_HOST_EXTENSIONS: readonly string[] = DECLARED_OFFERED;
 
 /**
- * The three host extensions omx-clap-host turns on beyond the library's own (omx-clap
- * `src/effects.c` `configure_core`: `preset_load`, `track_info`, `remote_controls`), by the ids
- * its host object answers (`src/clap_host.c`); the prober offers them with `--offer`.
+ * The host extensions omx-clap-host turns on beyond the library's own (omx-clap `src/effects.c` `configure_core`:
+ * `preset_load`, `track_info`, `remote_controls`): the same item's `configured`. The prober offers them with `--offer`.
  */
-export const OMX_CLAP_HOST_CONFIGURED_EXTENSIONS: readonly string[] = [
-  "clap.preset-load/2",
-  "clap.track-info/1",
-  "clap.remote-controls/2",
-];
+export const OMX_CLAP_HOST_CONFIGURED_EXTENSIONS: readonly string[] = DECLARED_CONFIGURED;
 
 /** The LV2 extension namespace the jalv and mod-host lists are spelled in. */
 const LV2_EXT = "http://lv2plug.in/ns/ext/";

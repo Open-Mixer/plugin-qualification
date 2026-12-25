@@ -30,23 +30,29 @@ override_dh_auto_install:
 	install -d $(CURDIR)/debian/tmp/usr/share/plugin-qualify/catalogs
 	install -m 0644 catalogs/*.json $(CURDIR)/debian/tmp/usr/share/plugin-qualify/catalogs/
 	rm -r $(CURDIR)/debian/plugin-qualification/usr/lib/node_modules/@openmixer/plugin-qualification/catalogs
-	# the qualification domain, as the package plugin-qualification of omx-contract's contract directory
+	# the domains qualification and machine, as the package plugin-qualification of omx-contract's contract directory
 	$(MAKE) install-contract DESTDIR=$(CURDIR)/debian/plugin-qualification-contract PREFIX=/usr
 
 # the units are handed to dh_installsystemd as its own files, so it installs them where this release's systemd
 # reads them (/usr/lib/systemd/system on Debian trixie). The timer and the path unit are
-# enabled and none is started here, so no sweep runs inside the package transaction; postinst arms the path unit,
-# which runs nothing until a plugin directory changes. The timer's first run is at the next boot.
+# enabled and none is started here, so no sweep runs inside the package transaction; postinst arms both: the
+# path unit runs nothing until a plugin directory changes, and the timer's first run is five minutes after its start.
 SYNC_UNITS = service timer path
 
 execute_before_dh_installsystemd:
-	for u in $(SYNC_UNITS); do cp packaging/systemd/plugin-qualify-sync.$$u debian/plugin-qualification.plugin-qualify-sync.$$u; done
+	for u in service timer; do cp packaging/systemd/plugin-qualify-sync.$$u debian/plugin-qualification.plugin-qualify-sync.$$u; done
+	# the path unit watches the declared system folders (plugin-hostd-protocol's domain search-paths), written at build
+	node packaging/watch-lists.mjs --path-unit packaging/systemd/plugin-qualify-sync.path > debian/plugin-qualification.plugin-qualify-sync.path
+
+# the dpkg triggers: interest-noawait on each declared system folder, written at build (packaging/watch-lists.mjs), never typed
+execute_before_dh_installdeb:
+	node packaging/watch-lists.mjs --debian-triggers > debian/plugin-qualification.triggers
 
 override_dh_installsystemd:
 	dh_installsystemd --name=plugin-qualify-sync --no-start --no-stop-on-upgrade
 
 override_dh_auto_clean:
 	$(MAKE) -C native clean
-	rm -f $(foreach u,$(SYNC_UNITS),debian/plugin-qualification.plugin-qualify-sync.$(u))
+	rm -f $(foreach u,$(SYNC_UNITS),debian/plugin-qualification.plugin-qualify-sync.$(u)) debian/plugin-qualification.triggers
 
 override_dh_auto_test:

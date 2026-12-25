@@ -7,23 +7,27 @@
 import "../dist/qualification-cli-start.js";
 import { spawn, spawnSync } from "node:child_process";
 import { closeSync, mkdtempSync, openSync, readFileSync, rmSync } from "node:fs";
-import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { ensure } from "../dist/contract-check.js";
+import { connectToHost, freeHostPort } from "../dist/host-listen.js";
 import { pinWord } from "../dist/pins-file.js";
 
 const [uri, windowMsWord] = process.argv.slice(2);
 const windowMs = Number(windowMsWord);
 const signalTool = process.env.OMX_ISOLATED_SIGNAL;
 const hostd = process.env.PLUGIN_HOSTD ?? "plugin-hostd";
-const port = 40000 + (process.pid % 20000);
-const CONNECT_TRIES = 50;
+const port = await freeHostPort();
 // the sync gives each command its budget: a plugin that hangs in add ends there
 const COMMAND_MS = Number(process.env.OMX_ADMIT_STEP_MS ?? 0) || 30000;
 const INSTANCE = 0;
 const CLOCK_TICKS = 100;
 const WORKER_SPAWN = -503;
+/** The worker could not open its JACK client. */
+const JACK_CLIENT = -201;
+/** The answers that say nothing of the plugin: the next pass tries it again. */
+const HOST_SHORT = new Map([[WORKER_SPAWN, "no worker came up"], [JACK_CLIENT, "no JACK client could be opened"]]);
 
 const state = mkdtempSync(join(tmpdir(), "plugin-qualify-isolated-"));
 // the daemon says why it refused a plugin on stderr only: kept, so a refused add carries that reason into the record
@@ -35,18 +39,6 @@ let ended = false;
 host.on("exit", () => (ended = true));
 host.on("error", () => (ended = true));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
-async function connect() {
-  for (let i = 0; i < CONNECT_TRIES && !ended; i++) {
-    const s = await new Promise((resolve) => {
-      const c = createConnection({ port, host: "127.0.0.1" }, () => resolve(c));
-      c.on("error", () => resolve(undefined));
-    });
-    if (s !== undefined) return s;
-    await sleep(100);
-  }
-  return undefined;
-}
 
 function commander(sock) {
   let buffer = "";
@@ -96,29 +88,42 @@ function daemonReason() {
   return said.at(-1) ?? "";
 }
 
+/**
+ * The step: the plugin added, accepted, heard for the window and removed.
+ * PRE: the daemon was started, and the environment names the JACK server and the signal tool.
+ * POST: the facts src/qualify-isolated.ts judges: `started: false` when nothing was learned about the plugin, else what
+ * was seen of it.
+ */
 async function main() {
-  const sock = await connect();
+  const sock = await connectToHost(port, () => ended);
   if (sock === undefined) return { started: false, problem: `${hostd} did not listen` };
   const send = commander(sock);
-  const added = await send(`add ${pinWord(uri)} ${String(INSTANCE)}`);
-  // WORKER_SPAWN: no worker came up to hold the plugin, which says nothing of the plugin. The next pass tries it again.
-  if (added?.code === WORKER_SPAWN) return { started: false, problem: `no worker came up: add answered ${String(WORKER_SPAWN)}` };
-  if (added === undefined || added.code < 0) {
+  /** Why the step ends at this answer of `verb`, or `undefined` when it goes on. */
+  const refusal = (verb, answer) => {
+    const short = HOST_SHORT.get(answer?.code);
+    if (short !== undefined) return { started: false, problem: `${short}: ${verb} answered ${String(answer.code)}` };
+    if (answer !== undefined && answer.code >= 0) return undefined;
     const why = daemonReason();
-    const answered = added === undefined ? "the host gave no answer to add" : `add answered ${String(added.code)}`;
+    const answered = answer === undefined ? `the host gave no answer to ${verb}` : `${verb} answered ${String(answer.code)}`;
     return { started: true, added: false, problem: why === "" ? answered : `${answered}: ${why}` };
-  }
+  };
+  const add = async () => refusal("add", await send(`add ${pinWord(uri)} ${String(INSTANCE)}`));
+  const notAdded = await add();
+  if (notAdded !== undefined) return notAdded;
   // a plugin with no verdict is bypassed after its add, held by no worker (plugin-hostd 0.22.1, R-112) until a verdict
   // lands or pin_accept takes it as it is: this step is what gives the verdict, so it accepts the plugin, which then runs
   // alone in a worker of its own, the isolation the step measures
-  const accepted = await send(`pin_accept ${pinWord(uri)}`);
-  if (accepted?.code === WORKER_SPAWN) return { started: false, problem: `no worker came up: pin_accept answered ${String(WORKER_SPAWN)}` };
-  if (accepted === undefined || accepted.code < 0) {
-    const why = daemonReason();
-    const answered = accepted === undefined ? "the host gave no answer to pin_accept" : `pin_accept answered ${String(accepted.code)}`;
-    return { started: true, added: false, problem: why === "" ? answered : `${answered}: ${why}` };
+  const notAccepted = refusal("pin_accept", await send(`pin_accept ${pinWord(uri)}`));
+  if (notAccepted !== undefined) return notAccepted;
+  let before = workersOf(await send("worker_list"));
+  if (before.length === 0) {
+    // pin_accept adds the plugin again by itself, and a daemon may answer 0 though that add was refused (#315). Accepted
+    // now, the plugin is added as any other: this add's answer is the reason, or the plugin runs
+    await send(`remove ${String(INSTANCE)}`);
+    const refused = await add();
+    if (refused !== undefined) return refused;
+    before = workersOf(await send("worker_list"));
   }
-  const before = workersOf(await send("worker_list"));
   const worker = before[0];
   const ticksBefore = worker === undefined ? undefined : cpuTicks(worker.pid);
   const signal = spawnSync(signalTool, [`effect_${String(INSTANCE)}`, String(windowMs)], { encoding: "utf8", timeout: windowMs + 15000, killSignal: "SIGKILL" });
@@ -134,6 +139,7 @@ async function main() {
     return { started: true, added: true, alive, workers: before.length, instancesInWorker: worker?.instances.length ?? 0, problem: signal.stderr?.trim() };
   }
   const heard = JSON.parse(signal.stdout);
+  ensure(typeof heard.finite === "boolean" && typeof heard.silent === "boolean", "isolated-step: the signal tool says what it heard");
   return {
     started: true,
     added: true,

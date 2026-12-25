@@ -27,7 +27,8 @@ import { writeFileWhole } from "./whole-file.js";
 import { FILE_SCHEME_FILE, fileSchemeOf } from "./qualify-declarations.js";
 import { HOSTING_CODE } from "./hosting-codes.js";
 import { qualificationDomain } from "./qualification-domain.js";
-import { judgementRules, latencyMsOf, LATENCY_LINE_MS } from "./judgement-line.js";
+import { ensure } from "./contract-check.js";
+import { judgementRules, latencyLineMs, latencyMsOf } from "./judgement-line.js";
 import { probeOutcome } from "./probe-domain.js";
 
 export const QUALIFICATION_RECORD_SCHEMA = "plugin-qualify.qualification-record/1";
@@ -406,7 +407,7 @@ export interface QualificationRecord {
   /** Who measured and when. */
   readonly tool: Readonly<Record<string, string>>;
   readonly measuredAt: string;
-  /** The latency line the cells' `latencyMs` stand against (`LATENCY_LINE_MS`); absent on a record written before it was declared. */
+  /** The latency line the cells' `latencyMs` stand against (`latencyLineMs()`, the qualification domain's QUALIFICATION_LATENCY_LINE_MS); absent on a record written before it was declared. */
   readonly latencyLineMs?: number;
   /** The rules the verdicts were judged by (`judgementRules`); absent on a record written before they were stated. */
   readonly rules?: string;
@@ -562,6 +563,12 @@ export function storedForm(record: QualificationRecord): QualificationRecord {
   return { ...rest, notMeasured: record.notMeasured ?? [], binary: storedBinary(record.binary) };
 }
 
+/**
+ * The qualification record of a judgment: the plugin, its binary, the verdicts, the measurements, what was not measured,
+ * the tools, the latency line and the rules it was judged by, and the probe copy it was judged from.
+ * PRE: none (the judgment is one judgeProbeOutput built; the copy names the bytes that were judged).
+ * POST: the record's latencyLineMs is the qualification domain's line and its rules are this plugin-qualify's.
+ */
 export function buildQualificationRecord(
   judgment: Judgment,
   copy: { file: string; sha256: string; bytes: number },
@@ -569,7 +576,7 @@ export function buildQualificationRecord(
   pkg?: PackageOwner | null,
 ): QualificationRecord {
   const o = judgment.output;
-  return {
+  const record: QualificationRecord = {
     schema: QUALIFICATION_RECORD_SCHEMA,
     plugin: { format: o.plugin.format, id: o.plugin.id, ...(o.plugin.name === undefined ? {} : { name: o.plugin.name }) },
     ...(o.plugin.version === undefined ? {} : { testedVersion: o.plugin.version }),
@@ -589,7 +596,7 @@ export function buildQualificationRecord(
     ...(notMeasured.length === 0 ? {} : { notMeasured }),
     tool: o.run.tools,
     measuredAt: o.run.startedAt,
-    latencyLineMs: LATENCY_LINE_MS,
+    latencyLineMs: latencyLineMs(),
     rules: judgementRules(),
     probe: {
       file: copy.file,
@@ -605,6 +612,8 @@ export function buildQualificationRecord(
       ...(judgment.load === undefined ? {} : { load: judgment.load }),
     },
   };
+  ensure(record.latencyLineMs === latencyLineMs() && record.rules === judgementRules(), "buildQualificationRecord: the record states the domain's latency line and these rules");
+  return record;
 }
 
 /** The record of a judgment, with the copy fields taken from the bytes that were judged. */

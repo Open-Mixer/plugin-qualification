@@ -21,6 +21,7 @@ const CONTAINER_TESTS = readFileSync(new URL('./.github/container-tests.txt', im
 export default defineConfig({
   test: {
     exclude: process.env['OMX_CONTAINER_TESTS'] === '1' ? configDefaults.exclude : [...configDefaults.exclude, ...CONTAINER_TESTS],
+    globalSetup: ['./src/tmp-fence.global-setup.ts'],
     setupFiles: ['./src/test-setup.ts'],
     testTimeout: HANG_GUARD_MS,
     hookTimeout: HANG_GUARD_MS,

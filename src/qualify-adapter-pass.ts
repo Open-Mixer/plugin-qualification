@@ -38,7 +38,7 @@ const SERVER_WAIT_MS = 5000;
 const SERVER_SETTLE_MS = 300;
 // a TERM is waited for this long: jackd on a Pi can take seconds to end, and a jackd that is KILLed keeps its row in
 // JACK's server table for good (jack-registry.ts)
-const SERVER_STOP_MS = 10000;
+export const SERVER_STOP_MS = 10000;
 
 /** What a program answers to `--version`: its last word on the line that says `version`. */
 export function parseVersion(text: string): string | undefined {

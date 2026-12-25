@@ -183,8 +183,9 @@ describe("the CLAP fixture set through clap-qualify and descriptors.py", () => {
     const doc = parseClapScan(text);
     const rows = clapScanDescriptors(doc);
     const written = readDir(dir);
-    // the fixture set: 28 (synth-decay.clap among them, #26), and worker-allocates and worker-idle (D20, #53)
-    expect(rows.length).toBe(30);
+    // one row per fixture plugin native/Makefile builds into the set (each .clap holds one), counted from the set itself
+    expect(rows.length).toBe(readdirSync(FIXTURES).filter((f) => f.endsWith(".clap")).length);
+    expect(rows.length).toBeGreaterThan(0);
     expect([...written.keys()].sort()).toEqual(rows.map((r) => clapKeyId(r.uri)).sort());
     for (const row of rows) {
       const id = clapKeyId(row.uri)!;

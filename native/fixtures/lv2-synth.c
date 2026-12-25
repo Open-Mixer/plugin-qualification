@@ -4,7 +4,7 @@
  * The LV2 fixture instrument: a MIDI input (an atom sequence of midi:MidiEvent), no audio input, a
  * stereo output and one gain control. Each MIDI key plays a sine from a fixed bank of voices; a note
  * off, or all notes off (controller 123), lets it go. Every voice costs a sine per sample, so the
- * cost grows with the notes held.
+ * cost grows with the notes held, and with nothing else: see fixture_sine.
  *
  *   synth.lv2        run() touches only its ports and its voices: the known RT-safe instrument.
  *   synth-alloc.lv2  built with -DFIXTURE_ALLOCATES_ON_NOTE, the same, which also allocates and frees a
@@ -27,6 +27,7 @@
  *
  * Nothing else differs but the URI, so a verdict that tells them apart is what the note sweep counted.
  */
+#include <assert.h>
 #include <math.h>
 #include <signal.h>
 #include <stdlib.h>
@@ -90,25 +91,76 @@ enum { PORT_MIDI, PORT_OUT_L, PORT_OUT_R, PORT_GAIN };
 #define FIXTURE_LEVEL 0.5
 #endif
 
+#define TWO_PI (2.0 * M_PI)
+
+/**
+ * The sine of x, by a polynomial of fixed length.
+ * PRE: -pi <= x <= pi.
+ * POST: within 1e-6 of sin(x), by the same operations for every x.
+ */
+static double sine_once(double x) {
+  assert(x >= -M_PI && x <= M_PI);
+  const double z = x * x;
+  double y = 1.0 / 355687428096000.0; /* 1/17! */
+  y = 1.0 / 1307674368000.0 - z * y;
+  y = 1.0 / 6227020800.0 - z * y;
+  y = 1.0 / 39916800.0 - z * y;
+  y = 1.0 / 362880.0 - z * y;
+  y = 1.0 / 5040.0 - z * y;
+  y = 1.0 / 120.0 - z * y;
+  y = 1.0 / 6.0 - z * y;
+  const double sine = x - x * z * y;
+  assert(fabs(sine) <= 1.0 + 1e-6);
+  return sine;
+}
+
+/* passes of the sine a voice makes, so that it costs what libm's sin() did and stands well over the block's own cost */
+#define SINE_PASSES 4
+
+/**
+ * A voice's sine: a voice costs the same on every key. libm's sin() does not, it costs less on a low key, and the notes
+ * held are spread over the keys: the 32 voices of 48 notes (the lowest 32 keys) cost up to a quarter less than the 32 of
+ * 32, the very bound the voice curve's test sets.
+ * PRE: -pi <= x <= pi.
+ * POST: within 1e-6 of sin(x), by the same operations for every x; every pass is made (each reads x through a volatile).
+ */
+static double fixture_sine(double x) {
+  assert(x >= -M_PI && x <= M_PI);
+  volatile double again = x;
+  double sum = 0.0;
+  for (int pass = 0; pass < SINE_PASSES; pass++) sum += sine_once(again);
+  assert(fabs(sum) <= SINE_PASSES * (1.0 + 1e-6));
+  return sum / SINE_PASSES;
+}
+
+/* phase: -pi to pi */
 struct voice { int key; double phase, step; long left, since; };
 
-/* one voice's next sample, its phase and its age moved on */
+/**
+ * One voice's next sample.
+ * PRE: `v` is a sounding voice whose phase is within -pi to pi and whose step is under pi; `rate` is over 0.
+ * POST: its phase and its age moved on by one frame, the phase still within -pi to pi.
+ */
 static double voice_sample(struct voice *v, double rate) {
+  assert(v != NULL && v->key >= 0 && v->step < M_PI && rate > 0.0);
   (void)rate;
 #if defined FIXTURE_ATTACK_MS
   const double attack = rate * FIXTURE_ATTACK_MS / 1000.0;
-  const double y = sin(v->phase) * FIXTURE_LEVEL * (v->since < attack ? (double)v->since / attack : 1.0);
+  const double y = fixture_sine(v->phase) * FIXTURE_LEVEL * (v->since < attack ? (double)v->since / attack : 1.0);
 #elif defined FIXTURE_DELAY_FRAMES
   if (v->since < FIXTURE_DELAY_FRAMES) {
     v->since++;
+    assert(v->since <= FIXTURE_DELAY_FRAMES);
     return 0.0;
   }
-  const double y = cos(v->phase) * FIXTURE_LEVEL;
+  const double y = fixture_sine(v->phase) * FIXTURE_LEVEL; /* from phase pi/2, note_on: a cosine */
 #else
-  const double y = sin(v->phase) * VOICE_LEVEL;
+  const double y = fixture_sine(v->phase) * VOICE_LEVEL;
 #endif
   v->phase += v->step;
+  v->phase -= TWO_PI * (v->phase > M_PI); /* a step is under pi: no key reaches half the rate */
   v->since++;
+  assert(v->phase >= -M_PI && v->phase <= M_PI);
   return y;
 }
 
@@ -160,7 +212,13 @@ static void activate(LV2_Handle h) {
 static int crash_struck_in_block;
 #endif
 
+/**
+ * A note struck: the first free voice takes it, at the start of its sine.
+ * PRE: `s` is an instance with a rate over 0; `key` is a MIDI key, 0 to 127.
+ * POST: one more voice sounds, or none when all are taken or this build ignores the note.
+ */
 static void note_on(struct synth *s, int key) {
+  assert(s != NULL && s->rate > 0.0 && key >= 0 && key <= 127);
 #ifdef FIXTURE_INPUT_THRU
   (void)s; (void)key;
   return;
@@ -180,14 +238,19 @@ static void note_on(struct synth *s, int key) {
   for (int v = 0; v < VOICES; v++)
     if (s->voice[v].key < 0) {
       s->voice[v].key = key;
+#ifdef FIXTURE_DELAY_FRAMES
+      s->voice[v].phase = M_PI / 2.0;
+#else
       s->voice[v].phase = 0.0;
+#endif
       s->voice[v].since = 0;
-      s->voice[v].step = 2.0 * M_PI * 440.0 * pow(2.0, (key - 69) / 12.0) / s->rate;
+      s->voice[v].step = TWO_PI * 440.0 * pow(2.0, (key - 69) / 12.0) / s->rate;
 #ifdef FIXTURE_DRUM
       s->voice[v].left = (long)(s->rate * FIXTURE_DRUM_HIT_S);
 #elif defined FIXTURE_DECAY_MS
       s->voice[v].left = (long)(s->rate * FIXTURE_DECAY_MS / 1000.0);
 #endif
+      assert(s->voice[v].step > 0.0 && s->voice[v].step < M_PI);
       return;
     }
 }

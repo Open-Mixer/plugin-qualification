@@ -108,9 +108,10 @@ find public documentation of other checks MOD runs before publishing a plugin, s
 
 ## Limits and gaps (honest)
 
-1. **A crash is still `unknown`.** Ruled 2026-12-10 that a crash is `unsuitable`, with its step; the judge
-   (`src/probe-judge.ts`) still rates a crashed run `unknown`. Until it changes, a crash hides as "not measured",
-   which is exactly what a qualifier exists to prevent.
+1. **A crash names its end, not yet the call it came in on.** Ruled 2026-12-10 that a crash is `unsuitable`, with
+   its step; the judge (`src/probe-judge.ts`, `src/probe-crash.ts`) rates a crashed run `unsuitable` with the step
+   and signal of the child's end and the first cell that crashed. The step the prober names before it dies (a
+   reactivation from one rate to another) and the reproducer line wait for lane/crash-is-unsuitable (!5).
 2. **Records do not yet carry everything needed to verify them.** Ruled 2026-12-10: step and parameters,
    backtrace, package build, host and probe versions, OS, architecture and backend, a one-line reproducer and the
    log, with the store refusing a record without them. Today: step and signal, tool versions, machine class and

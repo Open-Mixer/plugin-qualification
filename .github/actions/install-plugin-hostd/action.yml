@@ -18,9 +18,9 @@ runs:
         # the packages packaging/plugin-qualification.spec requires, as the channel serves them
         dnf install -y --setopt=install_weak_deps=False plugin-hostd \
           plugin-hostd-contract plugin-hostd-protocol-contract
-        # the qualification domain is plugin-hostd-contract's: the ordinary test run reads it at the installed place, so
-        # a plugin-hostd without it fails here by name, not in the first test
-        test -f /usr/share/omx-contract/contract.d/qualification/qualification.json || { echo "::error::plugin-hostd-contract in the channel ships no qualification domain"; exit 1; }
+        # the daemon and its probe read the qualification domain at the installed place, plugin-qualification-contract's,
+        # which plugin-hostd requires: a set without it fails here by name, not in the first test
+        test -f /usr/share/omx-contract/contract.d/qualification/qualification.json || { echo "::error::plugin-hostd's packages in the channel bring no qualification domain"; exit 1; }
         echo "PLUGIN_HOSTD=/usr/bin/plugin-hostd" >> "$GITHUB_ENV"
         # the runner is here now, so src/grid-runs.test.ts fails its live arms instead of skipping them
         echo "OMX_PROBE_RUNNER_REQUIRED=1" >> "$GITHUB_ENV"

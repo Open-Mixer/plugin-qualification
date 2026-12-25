@@ -17,6 +17,9 @@ import { existsSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 
 import { withRunHome } from "./run-home.js";
+import { ensure } from "./contract-check.js";
+import { HOST_LISTEN_MS } from "./host-listen.js";
+import { onPrivateServer } from "./private-server-lock.js";
 import { ADAPTER_PASS_CELLS, startPrivateJack, type JackStarter } from "./qualify-adapter-pass.js";
 import type { GridCell } from "./measurement-grid.js";
 import { pinKeyOf, type PinEntry } from "./pins-file.js";
@@ -205,10 +208,15 @@ export function baseSteps(record: QualificationRecord, describeProblem?: string)
 }
 
 /** How long the sine plays, and what a step may take beyond it: the host's start and its answers. */
-const ISOLATED_WINDOW_MS = 3000;
-const ISOLATED_STEP_SLACK_MS = 90000;
+export const ISOLATED_WINDOW_MS = 3000;
+const ISOLATED_STEP_SLACK_MS = HOST_LISTEN_MS + 85000;
 
-/** The step as it runs on a device: a private server at the cell, and `tools/isolated-step.mjs` under it. */
+/**
+ * The step as it runs on a device: a private server at the cell, and `tools/isolated-step.mjs` under it.
+ * PRE: `jack` starts a private server, or answers `undefined` when none came up.
+ * POST: a runner that throws for no plugin and leaves no server behind: what the step saw, or `started: false` with the
+ * problem when nothing was learned about the plugin.
+ */
 export function spawnedIsolatedRunner(jack: JackStarter = startPrivateJack): IsolatedRunner {
   return (uri, cell, env) => {
     const signal = locateNativeTool(ISOLATED_SIGNAL_TOOL_NAME, env, existsSync).path;
@@ -216,14 +224,17 @@ export function spawnedIsolatedRunner(jack: JackStarter = startPrivateJack): Iso
     const server = jack(cell);
     if (server === undefined) return { started: false, problem: `${ISOLATED_CODE.noServer} at ${String(cell.rate)}/${String(cell.quantum)}` };
     try {
-      const r = spawnSync(process.execPath, [join(toolsDir(), "isolated-step.mjs"), uri, String(ISOLATED_WINDOW_MS)], {
+      const step = onPrivateServer(process.execPath, [join(toolsDir(), "isolated-step.mjs"), uri, String(ISOLATED_WINDOW_MS)], ISOLATED_WINDOW_MS + ISOLATED_STEP_SLACK_MS);
+      const r = spawnSync(step.command, step.args, {
         encoding: "utf8",
-        timeout: ISOLATED_WINDOW_MS + ISOLATED_STEP_SLACK_MS,
+        timeout: step.timeout,
         killSignal: "SIGKILL",
         env: { ...withRunHome(env), JACK_DEFAULT_SERVER: server.name, [ISOLATED_SIGNAL_TOOL_ENV]: signal },
       });
       if (r.error !== undefined || r.status !== 0) return { started: false, problem: `isolated-step: ${r.error?.message ?? `exit ${String(r.status)}`}: ${(r.stderr ?? "").trim()}` };
-      return JSON.parse(r.stdout) as IsolatedRunFacts;
+      const facts = JSON.parse(r.stdout) as IsolatedRunFacts;
+      ensure(typeof facts.started === "boolean", "spawnedIsolatedRunner: the step says whether it learned anything of the plugin");
+      return facts;
     } finally {
       server.stop();
     }

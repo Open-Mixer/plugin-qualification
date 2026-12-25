@@ -36,6 +36,8 @@ import type { PinEntry, PinPool } from "./pins-file.js";
 import type { PoolFigures, QualificationRecord, RunBlock, RunStep } from "./qualification-record.js";
 import { ADMIT_STEP_MS_ENV, CLAP_QUALIFY_TOOL_NAME, ISOLATED_SIGNAL_TOOL_ENV, ISOLATED_SIGNAL_TOOL_NAME, RT_INTERPOSE_NAME } from "./qualify-declarations.js";
 import { ISOLATED_RESULT, RUN_STEP, baseSteps, pinFromRecord, runIdOf } from "./qualify-isolated.js";
+import { HOST_LISTEN_MS } from "./host-listen.js";
+import { onPrivateServer } from "./private-server-lock.js";
 import { startPrivateJack, type JackStarter } from "./qualify-adapter-pass.js";
 import { locateNativeTool, toolsDir } from "./tool-paths.js";
 import type { QualificationStore, ShadowKey } from "./qualification-store.js";
@@ -200,7 +202,7 @@ export function owesPool(record: QualificationRecord): boolean {
 /** How long each window plays, and what the step may take beyond the two: the host's start and its answers. */
 const POOL_WINDOW_MS = 3000;
 const POOL_ROUNDS = 2;
-const POOL_STEP_SLACK_MS = 120000;
+const POOL_STEP_SLACK_MS = HOST_LISTEN_MS + 115000;
 
 /**
  * Whether the plugin of a `clap:<path>#<id>` address (read by clapAddressParts, its path decoded) offers clap.thread-pool,
@@ -267,7 +269,12 @@ export function watchOnHelpers(prober: string, interposer: string, uri: string, 
   }
 }
 
-/** The step as it runs on a device: a private server at the cell, and `tools/pool-step.mjs` under it. */
+/**
+ * The step as it runs on a device: a private server at the cell, and `tools/pool-step.mjs` under it.
+ * PRE: `jack` starts a private server, or answers `undefined` when none came up.
+ * POST: a runner that leaves no server behind: what the step saw, or `started: false` with the problem when nothing was
+ * learned about the plugin.
+ */
 export function spawnedPoolRunner(jack: JackStarter = startPrivateJack): PoolRunner {
   return (uri, cell, env) => {
     const prober = locateNativeTool(CLAP_QUALIFY_TOOL_NAME, env, existsSync).path;
@@ -287,14 +294,17 @@ export function spawnedPoolRunner(jack: JackStarter = startPrivateJack): PoolRun
     const server = jack(cell);
     if (server === undefined) return { started: false, problem: `${POOL_CODE.noServer} at ${String(cell.rate)}/${String(cell.quantum)}` };
     try {
-      const r = spawnSync(process.execPath, [join(toolsDir(), "pool-step.mjs"), uri, String(POOL_WINDOW_MS)], {
+      const step = onPrivateServer(process.execPath, [join(toolsDir(), "pool-step.mjs"), uri, String(POOL_WINDOW_MS)], 2 * POOL_ROUNDS * POOL_WINDOW_MS + POOL_STEP_SLACK_MS);
+      const r = spawnSync(step.command, step.args, {
         encoding: "utf8",
-        timeout: 2 * POOL_ROUNDS * POOL_WINDOW_MS + POOL_STEP_SLACK_MS,
+        timeout: step.timeout,
         killSignal: "SIGKILL",
         env: { ...withRunHome(env), JACK_DEFAULT_SERVER: server.name, [ISOLATED_SIGNAL_TOOL_ENV]: signal },
       });
       if (r.error !== undefined || r.status !== 0) return { started: false, problem: `pool-step: ${r.error?.message ?? `exit ${String(r.status)}`}: ${(r.stderr ?? "").trim()}` };
-      return { ...(JSON.parse(r.stdout) as PoolRunFacts), asks: true, rt: watched.rt };
+      const facts = JSON.parse(r.stdout) as PoolRunFacts;
+      ensure(typeof facts.started === "boolean", "spawnedPoolRunner: the step says whether it learned anything of the plugin");
+      return { ...facts, asks: true, rt: watched.rt };
     } finally {
       server.stop();
     }

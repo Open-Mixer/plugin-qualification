@@ -21,11 +21,11 @@ grammar, formatted and read by that package's codec only: install `nodejs-plugin
 (`IDENTITY_RATCHET` names another copy): a prefix written by hand anywhere here is red.
 
 `make contract-ratchet` runs omx-contract's `omx-contract-ratchet` (installed with omx-contract, see its
-docs/contract-ratchet.md): every exported TypeScript function, header-declared C function of `native/` and public
-Python function of `tools/` that your change touches needs a docstring with `PRE:` and `POST:` lines, its PRE checked
-(TS: a throw, assert or refusal; C: an assertion such as `OMXC_PRE` from `<omx_check.h>`, `OMXC_RT_PRE` on
-the real-time path; Python: `assert` or `raise`), and a TS test naming it. Only touched functions; old code gets its
-contract when it is next changed. The lint workflow runs it on every pull request.
+docs/contract-ratchet.md): every function that your change touches, in TypeScript, C and Python and internal ones too,
+needs a docstring with `PRE:` and `POST:` lines, both checked (TS: a throw, assert or refusal; C: `OMXC_PRE` and
+`OMXC_POST` from `<omx-contract/check.h>`, the `OMXC_RT_` forms on the real-time path; Python: `assert` or `raise`), an
+exported TS function a test naming it, and a C struct that keeps state an `@invariant` line that a function checks. Only
+what you touch; old code gets its contract when it is next changed. The lint workflow runs it on every pull request.
 
 `tools/_declarations.py` is generated from `src/qualify-declarations.ts` so the Python scanner and
 benchmark read the same rates, quanta and timeouts as the TypeScript code. After changing the
@@ -55,10 +55,10 @@ with make. The CLAP headers come from `pkg-config clap` (Fedora
 `clap-devel`), plugin-hostd's `pin.h` from `pkg-config plugin-hostd`, lilv and the LV2 headers from
 `pkg-config lilv-0` (`lilv-devel`, `liblilv-dev` and `lv2-dev`). Where the CLAP and plugin-hostd
 headers are not installed, `make deps` fetches both at their pinned release tags into `native/deps/`.
-The measurer's sample rates are omx-contract's `OMX_DECLARED_RATES`, and every tool spells its JSON
-string literals through omx-contract's one writer, `<omx_json_write.h>`: the headers come
-from `pkg-config omx-contract` (`omx-contract-devel`, `libomx-contract-dev`, 3.9.1 or later), else
-`make deps` fetches them.
+The measurer's sample rates are omx-dsp's `OMX_DECLARED_RATES` (`<omx-dsp/definitions.h>`, from
+`pkg-config omx-dsp`), and every tool spells its JSON string literals through omx-contract's one
+writer, `<omx-contract/json_write.h>` (`pkg-config omx-contract`: `omx-contract-devel`,
+`libomx-contract-dev`), else `make deps` fetches both.
 Its host features are omx-clap's LV2 feature provider, the static `libomx-clap-lv2` and its
 header: `pkg-config omx-clap-lv2` (`omx-clap-lv2-devel`, `libomx-clap-lv2-dev`), else `make deps`
 fetches omx-clap at the packages' floor, builds the archive against the fetched CLAP headers and
@@ -116,7 +116,7 @@ There is no changelog file: git history is the changelog. `debian/changelog` and
 are packaging metadata. Bump `version` in `package.json` and `Version:` in the spec together.
 
 The tag publishes the RPM and DEB through the shared workflows of Open-Mixer/.github and attaches the
-`pnpm pack` tarball, `openmixer-plugin-qualify-<version>.tgz` with `dist/` built in, to the GitHub
+`pnpm pack` tarball, `openmixer-plugin-qualification-<version>.tgz` with `dist/` built in, to the GitHub
 release. Pull requests build both package kinds, install each in its distribution's container and run
 `packaging/check-installed.sh` there, and pack the tarball, as a dry run that publishes nothing;
 `node packaging/check-tarball.mjs <tarball>` checks it carries every `exports` target.

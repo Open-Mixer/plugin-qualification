@@ -333,7 +333,8 @@ class DomainWords(unittest.TestCase):
                 return d
         self.skipTest("no qualification domain in OMX_CONTRACT_PATH or the installed contract directory")
 
-    def scratch(self, item, old, new):
+    def edited(self, edit):
+        """A scratch copy of the domain with `edit` applied to its schemas; the directory to put in OMX_CONTRACT_PATH."""
         import shutil
         root = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, root, True)
@@ -341,12 +342,17 @@ class DomainWords(unittest.TestCase):
         path = os.path.join(root, "qualification", "qualification.json")
         with open(path) as f:
             doc = json.load(f)
-        for e in doc["components"]["schemas"][item]["oneOf"]:
-            if e["const"] == old:
-                e["const"] = new
+        edit(doc["components"]["schemas"])
         with open(path, "w") as f:
             json.dump(doc, f)
         return root
+
+    def scratch(self, item, old, new):
+        def rename(schemas):
+            for e in schemas[item]["oneOf"]:
+                if e["const"] == old:
+                    e["const"] = new
+        return self.edited(rename)
 
     def with_path(self, path):
         before = os.environ.get("OMX_CONTRACT_PATH")
@@ -374,6 +380,21 @@ class DomainWords(unittest.TestCase):
     def test_sabotage_a_renamed_exclusion_is_the_word_read(self):
         self.with_path(self.scratch("QUALIFICATION_MEASUREMENT_LATENCY_EXCLUSIONS", "impossible-zero", "impossible-zero-x"))
         self.assertEqual(set(b.unreliable_readings({44100: 462.0, 48000: 0.0, 96000: 0.0, 192000: 0.0}).values()), {"impossible-zero-x"})
+
+    SCALAR = {"description": "A count, no word list.", "type": "integer", "minimum": 0}
+
+    def test_an_item_that_is_no_word_list_leaves_the_words_beside_it_readable(self):
+        # a domain holds more than word lists (a scalar, an object): a word is read from its own item, whatever the others are
+        self.with_path(self.edited(lambda schemas: schemas.update(QUALIFICATION_SCRATCH_COUNT=self.SCALAR)))
+        for word, points in self.GOLDEN.items():
+            self.assertEqual(b.classify_scaling(points), word)
+        self.assertEqual(set(b.unreliable_readings({44100: 462.0, 48000: 0.0, 96000: 0.0, 192000: 0.0}).values()), {"impossible-zero"})
+
+    def test_a_word_asked_of_an_item_that_is_no_word_list_is_refused_by_name(self):
+        self.with_path(self.edited(lambda schemas: schemas.update(QUALIFICATION_MEASUREMENT_LATENCY_SCALING=self.SCALAR)))
+        with self.assertRaises(SystemExit) as raised:
+            b.classify_scaling(self.GOLDEN["fixed-frame"])
+        self.assertIn("QUALIFICATION_MEASUREMENT_LATENCY_SCALING", str(raised.exception))
 
     def test_a_directory_without_the_domain_is_refused_by_name(self):
         empty = tempfile.mkdtemp()

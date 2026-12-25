@@ -11,7 +11,7 @@ Fedora 45 (x86_64, aarch64):
 
 ```
 sudo dnf install https://www.openmixer.org/rpm/openmixer-release.noarch.rpm
-sudo dnf install plugin-qualify
+sudo dnf install plugin-qualification
 ```
 
 Debian trixie (amd64, arm64), also Raspberry Pi OS and Zynthian:
@@ -19,11 +19,10 @@ Debian trixie (amd64, arm64), also Raspberry Pi OS and Zynthian:
 ```
 curl -fsSLO https://www.openmixer.org/deb/openmixer-release.deb && sudo apt install ./openmixer-release.deb
 sudo apt update
-sudo apt install plugin-qualify
+sudo apt install plugin-qualification
 ```
 
-The npm package (`npm install -g @openmixer/plugin-qualification`) carries the TypeScript command only;
-the native CLAP prober and LV2 measurer come with the RPM or DEB.
+The command is `plugin-qualify`. The packages carry it with the native CLAP prober and LV2 measurer it runs.
 
 ## Start
 
@@ -40,7 +39,7 @@ Exit code: `0` every plugin qualified, `1` some did not, `2` something could not
 
 ## Documentation
 
-<https://www.openmixer.org/projects/plugin-qualify>, and in this repository the full guide
+<https://www.openmixer.org/projects/plugin-qualification>, and in this repository the full guide
 ([docs/overview.md](docs/overview.md)): the measurement grid, the verdicts and what they mean,
 host profiles, the JSON document, qualifying every plugin on a machine and keeping the records.
 Building from a checkout: [BUILDING.md](BUILDING.md).

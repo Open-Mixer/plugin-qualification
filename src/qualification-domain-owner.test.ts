@@ -16,8 +16,11 @@
  *  c. sabotage: a scratch contract directory with one word removed is refused by name by the vocabulary the package builds;
  *  d. the domain is in this tree, owned by plugin-qualification; the packaging names no old plugin-qualify -contract package;
  *     the one other relation naming plugin-qualify is the rename's upgrade path, in the shape omx-contract docs/naming.md rule 6 gives;
- *  e. plugin-qualification-contract ships it: a noarch (Architecture: all) package built by `make install-contract`, which
- *     the program requires at its own version, and plugin-hostd-contract is required for the history domain alone.
+ *  e. plugin-qualification-contract ships it, and the domain `machine` beside it (tests/contract/test_machine_owned.py holds its
+ *     words): a noarch (Architecture: all) package built by `make install-contract`, which the program requires at its own
+ *     version, and plugin-hostd-contract is required for the history domain alone;
+ *  f. no two packages own one of these files: the package says from which version of plugin-hostd-contract on it can stand beside
+ *     it, one row of packaging/deps.txt for both domains.
  */
 import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -32,9 +35,10 @@ const PKG = join(dirname(fileURLToPath(import.meta.url)), "..");
 const read = (rel: string) => readFileSync(join(PKG, rel), "utf8");
 const golden = JSON.parse(read("fixtures/qualification-golden.json")) as Record<string, [string, string][]>;
 
-type Doc = { components: { schemas: Record<string, { oneOf: { const: string; title: string }[] }> } };
+type Doc = { components: { schemas: Record<string, { oneOf?: { const: string; title: string }[] }> } };
+/** The words items and their words; a scalar (QUALIFICATION_LATENCY_LINE_MS) has none, and latency-line-domain.test.ts holds it. */
 const pairs = (doc: Doc): Record<string, [string, string][]> =>
-  Object.fromEntries(Object.entries(doc.components.schemas).map(([k, v]) => [k, v.oneOf.map((e): [string, string] => [e.title, e.const])]));
+  Object.fromEntries(Object.entries(doc.components.schemas).flatMap(([k, v]) => (v.oneOf === undefined ? [] : [[k, v.oneOf.map((e): [string, string] => [e.title, e.const])]])));
 
 describe("the words the package reads are the golden ones", () => {
   it("the domain of the contract directory the tests read holds every golden item and word", () => {
@@ -55,7 +59,7 @@ describe("the words the package reads are the golden ones", () => {
       const file = join(dir, "qualification", "qualification.json");
       const doc = JSON.parse(readFileSync(file, "utf8")) as Doc;
       const item = doc.components.schemas.QUALIFICATION_MEASUREMENT_LATENCY_SCALING!;
-      item.oneOf = item.oneOf.filter((e) => e.title !== "fixedFrame");
+      item.oneOf = item.oneOf!.filter((e) => e.title !== "fixedFrame");
       writeFileSync(file, JSON.stringify(doc));
       expect(pairs(doc).QUALIFICATION_MEASUREMENT_LATENCY_SCALING).not.toEqual(golden.QUALIFICATION_MEASUREMENT_LATENCY_SCALING);
       expect(() => buildVocabulary(openQualificationDomainAt(dir))).toThrow(/QUALIFICATION_MEASUREMENT_LATENCY_SCALING/);
@@ -69,15 +73,17 @@ describe("the words the package reads are the golden ones", () => {
 const OLD_PACKAGE = ["plugin-qualify", "contract"].join("-");
 
 describe("the domain is this package's: its document is here, packaging names no old -contract package", () => {
-  it("this tree holds the qualification domain, owned by plugin-qualification", () => {
-    const doc = JSON.parse(read("contract.d/qualification/qualification.json")) as { info: { "x-owner": string } };
+  it.each(["qualification", "machine"])("this tree holds the domain %s, owned by plugin-qualification, and the tests read that copy", (domain) => {
+    const file = join(domain, `${domain}.json`);
+    const doc = JSON.parse(read(join("contract.d", file))) as { info: { "x-owner": string } };
     expect(doc.info["x-owner"]).toBe("plugin-qualification");
-    expect(existsSync(join(PKG, "debian", `${OLD_PACKAGE}.install`))).toBe(false);
+    expect(readFileSync(join(INSTALLED_CONTRACT_DIR, file), "utf8")).toBe(read(join("contract.d", file)));
   });
   it("the spec and debian/control build or name no old -contract package of plugin-qualify", () => {
     const spec = read("packaging/plugin-qualification.spec").split("%changelog")[0]!;
     const control = read("debian/control");
     const rules = read("debian/rules");
+    expect(existsSync(join(PKG, "debian", `${OLD_PACKAGE}.install`))).toBe(false);
     // the old package is named once, where the release that dropped it declares it gone: Obsoletes in the spec, Breaks and
     // Replaces in debian/control, each below the package's own version (a host holding it upgrades; no typed floor), the
     // control's in the one Breaks and the one Replaces field it shares with the rename's upgrade path
@@ -150,7 +156,7 @@ function controlStanza(control: string, pkg: string): string {
   return control.split(/\n\n+/).find((s) => s.startsWith(`Package: ${pkg}\n`)) ?? "";
 }
 
-describe("plugin-qualification-contract ships the domain", () => {
+describe("plugin-qualification-contract ships both domains", () => {
   const spec = read("packaging/plugin-qualification.spec").split("%changelog")[0]!;
   const control = read("debian/control");
   const rules = read("debian/rules");
@@ -159,7 +165,7 @@ describe("plugin-qualification-contract ships the domain", () => {
     expect(spec).toMatch(new RegExp(`^Requires: ${CONTRACT_PACKAGE} = %\\{version\\}-%\\{release\\}$`, "m"));
     expect(specSection(spec, "%install").join("\n")).toMatch(/\binstall-contract DESTDIR=%\{buildroot\}/);
     const files = specSection(spec, `%files -n ${CONTRACT_PACKAGE}`).filter((l) => l && !l.startsWith("#"));
-    expect(files).toEqual(["%{omx_contract_dir}/qualification/", "%{omx_contract_dir}/plugin-qualification/"]);
+    expect(files).toEqual(["%{omx_contract_dir}/qualification/", "%{omx_contract_dir}/machine/", "%{omx_contract_dir}/plugin-qualification/"]);
   });
   it("debian/control builds it Architecture: all, debian/rules installs it, and the program depends on it at its version", () => {
     const stanza = controlStanza(control, CONTRACT_PACKAGE);
@@ -173,5 +179,13 @@ describe("plugin-qualification-contract ships the domain", () => {
     expect(controlStanza(control, "plugin-qualification")).toMatch(/[ ]plugin-hostd-contract(,|$)/m);
     const reason = spec.split("\n").findIndex((l) => l === "Requires: plugin-hostd-contract");
     expect(spec.split("\n")[reason - 1], "the line above names the history domain").toMatch(/plugin-hostd\/history/);
+  });
+  it("a plugin-hostd-contract that still ships the machine domain is refused beside it by rpm, and gives its files over in dpkg", () => {
+    const moved = read("packaging/deps.txt").split("\n").filter((l) => l.startsWith("moved:")).map((l) => l.trim().split(/\s+/));
+    expect(moved).toEqual([["moved:", "plugin-hostd-contract", "plugin-hostd-contract", "0.27.0"]]);
+    const section = specSection(spec, `%package -n ${CONTRACT_PACKAGE}`);
+    expect(section.filter((l) => l.startsWith("Conflicts:"))).toEqual(["Conflicts: plugin-hostd-contract < 0.27.0"]);
+    const stanza = controlStanza(control, CONTRACT_PACKAGE).split("\n");
+    expect(stanza.filter((l) => /^(Breaks|Replaces):/.test(l))).toEqual(["Breaks: plugin-hostd-contract (<< 0.27.0~)", "Replaces: plugin-hostd-contract (<< 0.27.0~)"]);
   });
 });

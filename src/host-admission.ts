@@ -14,6 +14,8 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { qualificationDomain } from "./qualification-domain.js";
+import { HOST_LISTEN_MS } from "./host-listen.js";
+import { onPrivateServer } from "./private-server-lock.js";
 import { runCwd, withRunHome } from "./run-home.js";
 import type { HostProfile } from "./host-profiles.js";
 import { ADMIT_STEP_MS_ENV } from "./qualify-declarations.js";
@@ -64,8 +66,8 @@ const notInstalled = (host: HostAdmission["host"]): HostAdmission => ({ host, me
 
 /**
  * The kinds of a code this module composes, by the title they have in QUALIFICATION_ADAPTER_CODE_KINDS of the qualification
- * domain: the domain spells each as a word, and a code is `<host>.<word>`, with `-<parameter>` after it for a kind that takes one
- * (`resp` and `exit` an integer, `signal` a probe signal word, composed as plugin-hostd gives it).
+ * domain: the domain spells each as a word, and a code is `<host>.<word>`, with `-<parameter>` after it for a kind whose word
+ * states an x-param (W4: the domain says which kinds take one and what, composed as plugin-hostd gives it).
  */
 const ADAPTER_KIND_TITLES = [
   "resp",
@@ -286,7 +288,7 @@ export function classifyJalvRun(run: JalvRun): HostAdmission {
 /** How long jalv must stay alive to count as hosting the plugin, in milliseconds. */
 export const JALV_HOSTED_MS = 3000;
 /** The wall clock of one whole mod-host admission, in milliseconds. */
-export const MOD_HOST_ADMISSION_MS = 30000;
+export const MOD_HOST_ADMISSION_MS = HOST_LISTEN_MS + 25000;
 
 /**
  * The runs of one plugin under the installed hosts. `env` is the environment each host starts with: its `LV2_PATH`
@@ -307,8 +309,12 @@ export const SPAWNED_ADMISSIONS: AdmissionRuns = {
   adapter(uri, env) {
     // two commands at the limit the pass gives each, and the tool's own start and end: it kills the host itself first
     const stepMs = Number(env?.[ADMIT_STEP_MS_ENV] ?? 0);
-    const timeout = stepMs > 0 ? 2 * stepMs + 15000 : MOD_HOST_ADMISSION_MS;
-    const r = spawnSync(process.execPath, [MOD_HOST_ADMIT, uri, ADAPTER_HOST], { encoding: "utf8", timeout, killSignal: "SIGKILL", env: withRunHome(env ?? process.env) });
+    const timeout = stepMs > 0 ? 2 * stepMs + HOST_LISTEN_MS + 10000 : MOD_HOST_ADMISSION_MS;
+    // on a server of this tool it takes its turn with the other steps on such servers; on the machine's own it is not one of them
+    const own = env?.["JACK_DEFAULT_SERVER"]?.startsWith(PRIVATE_SERVER_PREFIX) === true;
+    const args = [MOD_HOST_ADMIT, uri, ADAPTER_HOST];
+    const step = own ? onPrivateServer(process.execPath, args, timeout) : { command: process.execPath, args, timeout };
+    const r = spawnSync(step.command, step.args, { encoding: "utf8", timeout: step.timeout, killSignal: "SIGKILL", env: withRunHome(env ?? process.env) });
     if (r.error !== undefined || r.status !== 0) {
       throw new Error(`${ADAPTER_HOST} admission of ${uri} gave no answer (${r.error?.message ?? `exit ${String(r.status)}`}): ${(r.stderr ?? "").trim()}`);
     }

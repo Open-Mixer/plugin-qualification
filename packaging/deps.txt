@@ -7,9 +7,9 @@
 # <rpm name>       <deb name>      <floor>
 nodejs             nodejs          18
 clap-devel         clap-headers    1.2.10
-# the qualification domain: plugin-hostd-contract shipped <contractdir>/qualification/ below 0.26.0, and
-# plugin-qualification-contract ships it from then on
-moved:  plugin-hostd-contract  plugin-hostd-contract  0.26.0
+# the domains of this package: plugin-hostd-contract shipped <contractdir>/qualification/ below 0.26.0 and
+# <contractdir>/machine/ below 0.27.0, and plugin-qualification-contract ships both from then on; one row holds the later
+moved:  plugin-hostd-contract  plugin-hostd-contract  0.27.0
 
 # What a row here cannot say yet (deps-render at openmixer-v1, Open-Mixer/plugin-qualification#37), so the spec and
 # debian/control still write these themselves, each below this package's own version and with no typed number:

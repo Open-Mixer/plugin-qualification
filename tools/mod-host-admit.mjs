@@ -7,17 +7,19 @@
 import "../dist/qualification-cli-start.js";
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
+import { ensure } from "../dist/contract-check.js";
+import { connectToHost, freeHostPort } from "../dist/host-listen.js";
 import { lv2ContentParams } from "../dist/lv2-loader.js";
 
 const uri = process.argv[2];
 // the host to admit under: mod-host, or omx-clap-host for plugin-hostd's LV2 adapter, which answers the same protocol
 const bin = process.argv[3] ?? "mod-host";
-const port = 20000 + (process.pid % 20000);
+const port = await freeHostPort();
 // an adapter-only pass gives the host its budget for a command, an address space and a state directory of the plugin's own
 const STEP_MS = Number(process.env.OMX_ADMIT_STEP_MS ?? 0) || 10000;
 const ADDRESS_KB = process.env.OMX_ADMIT_ADDRESS_KB;
@@ -48,20 +50,6 @@ host.on("exit", (code, signal) => {
   if (code === 127) shellNotFound = true;
 });
 const spawnFailed = new Promise((resolve) => host.on("error", (e) => resolve(e.code)));
-
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-async function connect() {
-  for (let i = 0; i < 50; i++) {
-    if (hostEnd !== undefined) return undefined;
-    const s = await new Promise((resolve) => {
-      const c = createConnection({ port, host: "127.0.0.1" }, () => resolve(c));
-      c.on("error", () => resolve(undefined));
-    });
-    if (s !== undefined) return s;
-    await sleep(100);
-  }
-  return undefined;
-}
 
 // the LV2 class says it is an instrument; the note port and the audio input say nothing, a synth can have both, an effect
 // can have both. omx-clap-scan comes with omx-clap-host: without an answer from it this is not known to be an instrument
@@ -141,9 +129,16 @@ async function peakDuring(ports, during) {
   }
 }
 
+/**
+ * The admission: the plugin added and removed on the host's socket, an instrument under the adapter played in between.
+ * PRE: the host was spawned with `port`, and a plugin is named.
+ * POST: `{installed, steps}` with one step for each command asked, ending at the first refused or unanswered one;
+ * `installed: false` when there is no such program, `started: false` when it never listened: nothing learned of the plugin.
+ */
 async function main() {
+  if (!uri) throw new TypeError("mod-host-admit: a plugin is named");
   if ((await Promise.race([spawnFailed, sleep(200).then(() => undefined)])) === "ENOENT" || shellNotFound) return { installed: false, steps: [] };
-  const sock = await connect();
+  const sock = await connectToHost(port, () => hostEnd !== undefined);
   // the host never listened (omx-clap-host with no JACK server): the plugin was never loaded
   if (sock === undefined) return { installed: true, started: false, steps: [] };
   let buffer = "";
@@ -216,16 +211,22 @@ async function main() {
     if (resp < 0) break;
   }
   sock.destroy();
+  ensure(steps.length === COMMANDS.length || (steps.length > 0 && !(steps.at(-1).resp >= 0)), "mod-host-admit: every command was asked, or the last one failed");
   return { installed: true, steps, ...(sound === undefined ? {} : { sound }) };
 }
 
 const cleanups = [];
-const result = await main();
-for (const c of cleanups) c();
+let result;
 try {
-  process.kill(-host.pid, "SIGKILL");
-} catch {
-  // the host went on its own
+  result = await main();
+} finally {
+  for (const c of cleanups) c();
+  // whatever the step threw, no host is left behind
+  try {
+    process.kill(-host.pid, "SIGKILL");
+  } catch {
+    // the host went on its own
+  }
 }
 process.stdout.write(`${JSON.stringify(result)}\n`);
 process.exit(0);

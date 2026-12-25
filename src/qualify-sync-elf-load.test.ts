@@ -233,14 +233,14 @@ describe("a record of whole files' digests, carried over to elf-load/1 (#224)", 
     const key = Object.values(state.entries)[0]!.plugins[0]!.record!;
     const oldKey = { ...key, sha256: old.sha256 };
     const before: SyncState = { ...state, entries: { [Object.keys(state.entries)[0]!]: { ...Object.values(state.entries)[0]!, plugins: [{ ...Object.values(state.entries)[0]!.plugins[0]!, record: oldKey }] } } };
-    expect(pruneStale({ descriptorDir: m.settings.descriptorDir }, store, before, state).filter((f) => f.includes(FIXTURE_CLAP_ID))).toEqual([]);
+    expect(pruneStale(m.settings, store, before, state).filter((f) => f.includes(FIXTURE_CLAP_ID))).toEqual([]);
     expect(fake.user().map((u) => u.sha256).sort()).toEqual([old.sha256, key.sha256].sort());
     // another build's record of the plugin is still "other bytes" and is removed
     const other = join(m.root, "other", "plate.clap");
     writeFakeClap(other, "bytes of another build\n");
     const stranger = storedFixture(other, { layer: "user", hostClass: CLASS });
     store.put(shadowKeyOf(stranger), stranger.record);
-    expect(pruneStale({ descriptorDir: m.settings.descriptorDir }, store, state, state)).toHaveLength(1);
+    expect(pruneStale(m.settings, store, state, state)).toHaveLength(1);
     expect(fake.user().map((u) => u.sha256)).not.toContain(stranger.sha256);
     expect(fake.user()).toHaveLength(2);
   });

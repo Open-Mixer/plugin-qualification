@@ -4,7 +4,7 @@
   "x-omx-contract": "0.23",
   "info": {
     "title": "What a qualification measures and records",
-    "version": "0.2.0",
+    "version": "0.3.0",
     "x-owner": "plugin-qualification",
     "x-stability": "experimental",
     "x-requires": [
@@ -13,7 +13,8 @@
       "omx-clap",
       "pin",
       "plugin-db",
-      "plugin-hostd-protocol"
+      "plugin-hostd-protocol",
+      "probe"
     ]
   },
   "components": {
@@ -315,7 +316,7 @@
           {
             "const": "block-time-percentile",
             "title": "blockTimePercentile",
-            "description": "A percentile of per-block wall time under a sustained stimulus, warm-up discarded, in nanoseconds per sample.",
+            "description": "A percentile of per-block wall time under a sustained stimulus, warm-up discarded, in {PARAM_UNITS.nsPerSample}.",
             "x-code": 0,
             "x-text": "A percentile of per-block wall time under a sustained stimulus, warm-up discarded, in nanoseconds per sample."
           }
@@ -1021,9 +1022,10 @@
           {
             "const": "memoryLimitBytes",
             "title": "memoryLimitBytes",
-            "description": "The memory limit, in bytes, the run ended at.",
+            "description": "The memory limit the run ended at.",
             "x-code": 22,
-            "x-text": "The memory limit, in bytes, the run ended at."
+            "x-text": "The memory limit, in bytes, the run ended at.",
+            "x-unit": "bytes"
           },
           {
             "const": "memoryLimitMechanism",
@@ -1667,22 +1669,28 @@
         ]
       },
       "QUALIFICATION_ADAPTER_CODE_KINDS": {
-        "description": "The kinds of a code the host admission composes as <host>.<kind>, a parameter after a hyphen where the kind takes one: an integer for resp and exit, a probe signal word for signal.",
+        "description": "The kinds of a code the host admission composes as <host>.<kind>; a kind with an x-param is followed by a hyphen and a value of it (resp-102, signal-SIGSEGV).",
         "x-since": "0.1.0",
         "oneOf": [
           {
             "const": "resp",
             "title": "resp",
-            "description": "The host answered a command with an error number; the code carries the number, as resp-102.",
+            "description": "The host answered a command with an error number; the number follows the kind, as resp-102.",
             "x-code": 0,
-            "x-text": "The host answered a command with an error number; the code carries the number, as resp-102."
+            "x-text": "The host answered a command with an error number; the code carries the number, as resp-102.",
+            "x-param": {
+              "type": "integer"
+            }
           },
           {
             "const": "signal",
             "title": "signal",
-            "description": "The host was killed by a signal; the code carries the probe signal word, as signal-SIGSEGV.",
+            "description": "The host was killed by a signal; the probe's signal word follows the kind, as signal-SIGSEGV.",
             "x-code": 1,
-            "x-text": "The host was killed by a signal; the code carries the probe signal word, as signal-SIGSEGV."
+            "x-text": "The host was killed by a signal; the code carries the probe signal word, as signal-SIGSEGV.",
+            "x-param": {
+              "$ref": "https://openmixer.org/contract/probe#/components/schemas/PROBE_SIGNALS"
+            }
           },
           {
             "const": "died-on-add",
@@ -1764,9 +1772,12 @@
           {
             "const": "exit",
             "title": "exit",
-            "description": "The host exited with a status; the code carries the status, as exit-3.",
+            "description": "The host exited with a status; the status follows the kind, as exit-3.",
             "x-code": 13,
-            "x-text": "The host exited with a status; the code carries the status, as exit-3."
+            "x-text": "The host exited with a status; the code carries the status, as exit-3.",
+            "x-param": {
+              "type": "integer"
+            }
           },
           {
             "const": "no-private-server",
@@ -1986,6 +1997,15 @@
             "x-text": "Comparing the loaded state with the saved one."
           }
         ]
+      },
+      "QUALIFICATION_LATENCY_LINE_MS": {
+        "description": "The latency line: a measured round-trip latency at or below it is live, above it studio. The ONE number (owner ruling 2026-12-21): plugin-qualify writes it into every record and judged layer as latencyLineMs, the console's catalog tiers by it (live at or below, studio above) and its monitor insert budget is it.",
+        "x-since": "0.3.0",
+        "x-why": "The 5 ms line was written three times, plugin-qualify's LATENCY_LINE_MS, the catalog's LIVE_MAX_MS and the console's monitor insert budget, held together by a comment alone (contract single-definition status 2026-12-21, N1).",
+        "x-kind": "scalar",
+        "x-file": "qualification.json",
+        "x-unit": "ms",
+        "x-value": 5
       }
     }
   }

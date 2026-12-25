@@ -32,20 +32,18 @@ link-packaged:
 	@ln -sfn $(OMX_CONTRACT_LIB) node_modules/@openmixer/omx-contract
 	@echo "link-packaged: @openmixer/omx-contract -> $(OMX_CONTRACT_LIB) ($$(node -p "require('$(OMX_CONTRACT_LIB)/package.json').version"))"
 
-# The contract ratchet (omx-contract's omx-contract-ratchet, installed with omx-contract; never a copy here): every
-# exported TypeScript function, every header-declared C function of native/ and every public Python function of
-# tools/ that a change touches carries a docstring with PRE and POST, its PRE checked. Judged against the merge base
-# with origin/devel (CONTRACT_BASE names another), red-first; existing code gets its contract when it is next touched.
+# The contract ratchet (omx-contract's omx-contract-ratchet, installed with omx-contract; never a copy here): every function
+# a change touches, internal ones too, states PRE: and POST: (or doxygen's @pre and @post) in its doc comment and checks
+# both, and a C struct that keeps state between calls says its invariant and checks it. Judged against the merge base with
+# origin/devel (CONTRACT_BASE=<ref> names another), so only touched code is held to it. CI runs it on every pull request.
 OMX_CONTRACT_RATCHET ?= omx-contract-ratchet
 # typescript comes from this repository's own lockfile; the ratchet's self-test judges scratch repositories in a temporary
 # directory, which only NODE_PATH lets resolve it (a self-test that cannot load typescript is NOT MEASURED, exit 2)
 export NODE_PATH := $(CURDIR)/node_modules$(if $(NODE_PATH),:$(NODE_PATH))
 .PHONY: contract-ratchet
 contract-ratchet:
-	$(OMX_CONTRACT_RATCHET) --self-test ts c py
-	$(OMX_CONTRACT_RATCHET) ts . --src src --src tools --src bin --src packaging
-	$(OMX_CONTRACT_RATCHET) c . --src native
-	$(OMX_CONTRACT_RATCHET) py . --src tools
+	$(OMX_CONTRACT_RATCHET) --self-test
+	$(OMX_CONTRACT_RATCHET) .
 
 # The contract directory is omx-contract-domain's own (its .pc's contractdir), derived, never configured here; the version
 # is package.json's, the one declared version.
@@ -55,16 +53,17 @@ CONTRACTDIR ?= $(or $(shell $(PKG_CONFIG) --variable=contractdir omx-contract-do
 PQ_VERSION := $(shell sed -n 's/^  "version": "\(.*\)",$$/\1/p' package.json)
 
 # plugin-qualification-contract: the domain qualification (contract.d/qualification: what a qualification measures and
-# records, and the words the engine refuses with, with its catalogs), the judge's own words, moved here from
-# plugin-hostd-contract in the qualification recut's wave 2. Installed to <contractdir>/qualification/ by the domain mode
-# of omx-contract's installer and by nothing else, no copy of ours, and <contractdir>/plugin-qualification/MANIFEST.json
-# names it (the owner form: this package's contract there is domains alone). The installer is omx-contract's own when
-# installed, a checkout's (OMX_CONTRACT_DIR) otherwise; tests/contract/ holds the domain to its golden words and catalogs.
+# records, and the words the engine refuses with, with its catalogs) and the domain machine (contract.d/machine: the words
+# of the machine a figure was taken on, with its catalogs), which every record and the qualification store read: the
+# judge's own words, installed with no daemon. Each is installed to <contractdir>/<domain>/ by the domain mode of
+# omx-contract's installer and by nothing else, no copy of ours, and <contractdir>/plugin-qualification/MANIFEST.json
+# names both (the owner form: this package's contract there is domains alone). The installer is omx-contract's own when
+# installed, a checkout's (OMX_CONTRACT_DIR) otherwise; tests/contract/ holds each domain to its golden words and catalogs.
 #
 #   make install-contract DESTDIR=...
 #   make check-contract     tests/contract/ (pytest)
 CONTRACT_OWNER = plugin-qualification
-CONTRACT_DOMAINS = qualification
+CONTRACT_DOMAINS = qualification machine
 INSTALL_CONTRACT_DIR ?= $(firstword $(wildcard $(shell $(PKG_CONFIG) --variable=datadir omx-contract 2>/dev/null)/install-contract-dir.sh) $(wildcard $(OMX_CONTRACT_DIR)/tools/install-contract-dir.sh))
 .PHONY: install-contract check-contract
 install-contract:

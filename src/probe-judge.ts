@@ -46,6 +46,7 @@ import type { IntegrityMeasurement, VoicesHeld } from "./measurement/format.js";
 import { isOutOfMemory } from "./memory-bound.js";
 import type { MemoryFootprint } from "./measurement/format.js";
 import { probeOutcome } from "./probe-domain.js";
+import { crashParams, probeCrash } from "./probe-crash.js";
 import { ensure } from "./contract-check.js";
 
 /** Facts of the descriptor, which the probe output repeats none of. */
@@ -293,17 +294,38 @@ export function failedOutcome(output: ProbeOutput): string | undefined {
 /**
  * Every profile's judgment of one probe output.
  *
- * A run that did not end `probe.ok` is `unknown` under every profile, with the run's outcome code as
- * the reason: the measurement did not finish, so there is nothing to rate, and it is not a plugin
- * `unsuitable` on evidence the run never gathered. A step that was not attempted is part of a run that
- * ended well (a plugin with no note input has no note sweep).
- * PRE: none (a run that did not finish is judged `unknown`, not refused).
- * POST: one host judgment per profile, in the profiles' order; a failed run has no documents and every verdict is unmeasured
- * `unknown` deciding by the run's outcome code; a finished CLAP run has one document per profile.
+ * A run whose child crashed (`probe.crashed`: a signal no limit caused) is `unsuitable` under every profile, measured,
+ * deciding `probe.crashed`, its one reason in the stability dimension naming the step it died in, its signal, rate and
+ * quantum ({@link probeCrash}): a crash is the plugin's defect, found, never "not measured" (the owner's ruling of
+ * 2026-12-10). Any other run that did not end `probe.ok` (a timeout, a memory limit, the environment) is `unknown` under
+ * every profile, with the run's outcome code as the reason: the measurement did not finish, so there is nothing to rate.
+ * A step that was not attempted is part of a run that ended well (a plugin with no note input has no note sweep).
+ * PRE: none (a run that did not finish is judged, not refused).
+ * POST: one host judgment per profile, in the profiles' order; a crashed run has no documents and every verdict is measured
+ * `unsuitable` deciding `probe.crashed` with the crash's params; any other failed run has no documents and every verdict
+ * is unmeasured `unknown` deciding by the run's outcome code; a finished CLAP run has one document per profile.
  */
 export function judgeProbeOutput(output: ProbeOutput, profiles: readonly HostProfile[], facts: JudgeFacts = {}): Judgment {
   const uri = pluginUri(output.plugin);
   const failure = failedOutcome(output);
+  const crash = failure === probeOutcome("probeCrashed") ? probeCrash(output) : undefined;
+  if (crash !== undefined) {
+    const code = probeOutcome("probeCrashed");
+    const reason: RecordReason = { dimension: "stability", rating: "unsuitable", code, params: crashParams(crash) };
+    const crashed: Judgment = {
+      output,
+      documents: [],
+      hosts: profiles.map((profile) => ({
+        verdict: { uri, host: profile.id, measured: true, rating: "unsuitable", qualified: false, deciding: code },
+        hosting: "isolated",
+        arm: "declaration",
+        reasons: [reason],
+        cost: costOf(output, profile),
+      })),
+    };
+    ensure(crashed.hosts.length === profiles.length && crashed.hosts.every((h) => h.verdict.measured && h.verdict.rating === "unsuitable" && h.verdict.deciding === code), "judgeProbeOutput: a crashed run is unsuitable, measured, deciding probe.crashed, under every profile");
+    return crashed;
+  }
   if (failure !== undefined) {
     const reason: RecordReason = { dimension: "rtSafety", rating: "unknown", code: failure, params: {} };
     return {

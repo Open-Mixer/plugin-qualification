@@ -5,7 +5,9 @@
  * the qualification domain, and as the contract directory of the probe domain when it holds that one. It is the CLI's start-up and no library module imports it.
  */
 import { initProbeFromEnv } from "./probe-domain-node.js";
+import { initSearchPathsFromEnv } from "./search-paths-domain.js";
 import { initFromEnv } from "./qualification-domain-node.js";
 
 initFromEnv();
 initProbeFromEnv();
+initSearchPathsFromEnv();

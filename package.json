@@ -1,6 +1,6 @@
 {
   "name": "@openmixer/plugin-qualification",
-  "version": "0.26.1",
+  "version": "0.27.1",
   "description": "Qualify audio plugins for real-time hosting: scan, offline latency and cost measurement, and a fail-closed rating.",
   "type": "module",
   "license": "GPL-3.0-or-later",
@@ -88,13 +88,13 @@
     "LICENSE"
   ],
   "scripts": {
-    "build": "node tools/link-installed.mjs && node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && node tools/gen-hosting-codes.mjs --build && node tools/gen-dsp-rates.mjs --build && node tools/gen-text-codes.mjs --write && tsc -p tsconfig.json",
+    "build": "node tools/link-installed.mjs && node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && node tools/gen-hosting-codes.mjs --build && node tools/gen-dsp-rates.mjs --build && node tools/gen-host-extensions.mjs --build && node tools/gen-text-codes.mjs --write && tsc -p tsconfig.json",
     "prepare": "npm run build",
     "pretest": "node tools/link-installed.mjs",
     "test": "vitest run src",
     "lint": "tsc -p tsconfig.lint.json",
     "test:py": "python3 -m pytest tools -q",
-    "check:generated": "node tools/gen-python-declarations.mjs --check && node tools/gen-hosting-codes.mjs --check && node tools/gen-dsp-rates.mjs --check-if-present && node tools/gen-text-codes.mjs --check",
+    "check:generated": "node tools/gen-python-declarations.mjs --check && node tools/gen-hosting-codes.mjs --check && node tools/gen-dsp-rates.mjs --check-if-present && node tools/gen-host-extensions.mjs --check-if-present && node tools/gen-text-codes.mjs --check",
     "check:private-refs": "${OPENMIXER_DOTGITHUB:-$HOME/.cache/omx/openmixer-dotgithub}/.github/actions/private-refs-check/check.sh ."
   },
   "devDependencies": {

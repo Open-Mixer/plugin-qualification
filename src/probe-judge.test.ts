@@ -180,13 +180,15 @@ describe("the fixtures of plugin-hostd", () => {
     expect(j.documents[0]?.measured.integrity.layout?.sha256).toBe("0a3e01399262321514e05af0575ebb0b207a35567ac262a060fde655ee069805");
   });
 
-  it("a run that crashed is unknown under every profile, the run's outcome the reason, and unmeasured for the exit code", () => {
+  it("a run that crashed is unsuitable under every profile, measured, deciding probe.crashed, its reason the step and signal", () => {
+    // a crash is a verdict, never unknown (the owner's ruling of 2026-12-10, crash-verdict.test.ts)
     const o = readFixture("plugin-crash");
     const j = judgeProbeOutput(o, [CONSOLE_RT, OMX_CLAP_HOST_PROFILE]);
     expect(j.hosts.map((h) => h.verdict)).toEqual([
-      { uri: "urn:example:zero-path", host: "openmixer-console", measured: false, rating: "unknown", qualified: false, deciding: "probe.crashed" },
-      { uri: "urn:example:zero-path", host: "omx-clap-host", measured: false, rating: "unknown", qualified: false, deciding: "probe.crashed" },
+      { uri: "urn:example:zero-path", host: "openmixer-console", measured: true, rating: "unsuitable", qualified: false, deciding: "probe.crashed" },
+      { uri: "urn:example:zero-path", host: "omx-clap-host", measured: true, rating: "unsuitable", qualified: false, deciding: "probe.crashed" },
     ]);
+    expect(j.hosts[0]?.reasons).toEqual([{ dimension: "stability", rating: "unsuitable", code: "probe.crashed", params: { step: "rt-safety", signal: "SIGSEGV", rate: 48000, quantum: 128 } }]);
     expect(j.documents).toEqual([]);
     const refused = judgeProbeOutput(readFixture("memory-limit-refused"), [CONSOLE_RT]);
     expect(refused.hosts[0]?.verdict.deciding).toBe("probe.memory-limit");

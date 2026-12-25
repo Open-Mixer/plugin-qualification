@@ -1,3 +1,43 @@
+plugin-qualification (0.27.1) unstable; urgency=medium
+
+  * A plugin whose file changed keeps its old qualification record until the
+    new file has a measured one in the store. Before, a file that could not be
+    measured lost the old record and got none.
+  * A plugin that is uninstalled takes its records of both offers with it.
+    Before, those of the other offer stayed.
+
+ -- Pau Aliagas <linuxnow@gmail.com>  Thu, 24 Dec 2026 08:04:45 +0100
+
+plugin-qualification (0.27.0) unstable; urgency=medium
+
+  * plugin-qualification-contract ships the machine domain, the words of the
+    machine a figure was taken on. It came from plugin-hostd-contract until
+    now, so a machine with the qualification store and no plugin-hostd had
+    records it could not read.
+  * It takes the files over from plugin-hostd-contract below 0.27.0.
+  * The lowest clock band of the machine domain is 0-1.5GHz (it was <1.5GHz,
+    which is no word of a contract); its number is the same.
+  * The qualify domain names its owner by the package's name and lists its
+    codes in their order.
+  * make contract-ratchet is one run over the whole tree (omx-contract
+    0.32.0).
+
+ -- Pau Aliagas <linuxnow@gmail.com>  Wed, 23 Dec 2026 12:36:00 +0100
+
+plugin-qualification (0.26.2) unstable; urgency=medium
+
+  * The qualification domain is 0.3.0: its descriptions are prose of meaning
+    only, as omx-contract's description grammar reads them, a code kind's
+    parameter is its x-param, and the latency line is one scalar the judge
+    reads from it.
+  * A record put in the store names its run's depth and load, as the writer
+    requires since user_version 6.
+  * The measurer reads the declared sample rates from omx-dsp's
+    definitions.h, which carries them from 0.37.0.
+  * The install check names this package's own file lists.
+
+ -- Pau Aliagas <linuxnow@gmail.com>  Tue, 22 Dec 2026 20:15:00 +0100
+
 plugin-qualification (0.26.1) unstable; urgency=medium
 
   * The container tests read the qualification domain this package ships and

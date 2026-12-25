@@ -89,6 +89,33 @@ def copy_package(installed, d, package):
             shutil.copytree(os.path.join(installed, domain), os.path.join(d, domain))
 
 
+def required_by(d, domain):
+    """what the domain staged in d requires (its info.x-requires); nothing for a directory that holds no domain"""
+    path = os.path.join(d, domain, domain + ".json")
+    if not os.path.isfile(path):
+        return []
+    with open(path, encoding="utf-8") as f:
+        return json.load(f).get("info", {}).get("x-requires", [])
+
+
+def stage_required(installed, d, names):
+    """Copy the domains in names from the installed directory into d, with every domain those require in turn.
+    PRE: d holds what the caller stages itself. POST: a domain of the closure that is installed is in d, staged once; one
+    that is not installed is left out, and validate names it. Never copied: pin (the caller's) and plugin-hostd-protocol
+    (the stand-in), whose absence is what an arm tests. INVARIANT: a name is visited once, so a cycle ends."""
+    todo = list(names) + [n for domain in sorted(os.listdir(d)) for n in required_by(d, domain)]
+    seen = {"pin", "plugin-hostd-protocol"}
+    while todo:
+        domain = todo.pop()
+        if domain in seen:
+            continue
+        seen.add(domain)
+        src = os.path.join(installed, domain)
+        if os.path.isdir(src) and not os.path.exists(os.path.join(d, domain)):
+            shutil.copytree(src, os.path.join(d, domain))
+        todo += required_by(d, domain)
+
+
 def stage(tmp, name, qualification, pin, protocol="0.8.0"):
     """a scratch contract directory: this document (a dict, or the text as it is), the domain pin when given, and the package
     plugin-hostd-protocol at the version under test; returns (directory, installed contract directory)"""
@@ -101,15 +128,14 @@ def stage(tmp, name, qualification, pin, protocol="0.8.0"):
         with open(os.path.join(d, "pin", "pin.json"), "w") as f:
             f.write(pin if isinstance(pin, str) else json.dumps(pin, indent=2))
     # the package x-requires names (plugin-hostd-protocol), and the
-    # term domains the latency and voice words name (plugin-db's lv2, omx-clap's clap), copied from the installed directory
+    # domains it names: the term domains the latency and voice words name (plugin-db's lv2, omx-clap's clap), copied from the installed directory
     installed = subprocess.run(["pkg-config", "--variable=contractdir", "omx-contract"], capture_output=True, text=True).stdout.strip()
     stub(d, "plugin-hostd-protocol", protocol, "PLUGIN_HOSTD_PROTOCOL_STUB")
     for package in ("plugin-db", "omx-clap"):  # the term domains' owners, as installed
         copy_package(installed, d, package)
-    for domain in ("lv2", "clap"):  # already staged when its owner's manifest lists it
-        src = os.path.join(installed, domain)
-        if os.path.isdir(src) and not os.path.exists(os.path.join(d, domain)):
-            shutil.copytree(src, os.path.join(d, domain))
+    # and what this document's info.x-requires names (lv2, clap, and probe, whose PROBE_SIGNALS a signal code's x-param
+    # names, W4), with what those require in turn
+    stage_required(installed, d, ())
     return d, installed
 
 
@@ -187,8 +213,8 @@ def main():
         rc, out = validate(tmp, "undeclared-pin", undeclared, pin)
         check(rc != 0 and "contract.ref.undeclared" in out and "info.x-requires does not declare" in out,
               "(c) an info.x-requires without pin, the domain the x-from names, is refused by contract.ref.undeclared: %s" % out[-160:])
-    check(qual["info"].get("x-requires") == ["clap", "lv2", "omx-clap", "pin", "plugin-db", "plugin-hostd-protocol"],
-          "(a) info.x-requires lists, sorted and with no version, the domain pin and plugin-hostd-protocol, and the term domains lv2 (plugin-db) and clap (omx-clap)")
+    check(qual["info"].get("x-requires") == ["clap", "lv2", "omx-clap", "pin", "plugin-db", "plugin-hostd-protocol", "probe"],
+          "(a) info.x-requires lists, sorted and with no version, the domain pin and plugin-hostd-protocol, the term domains lv2 (plugin-db) and clap (omx-clap), and probe, whose PROBE_SIGNALS a signal code's x-param names (W4)")
     return 1 if failed else 0
 
 

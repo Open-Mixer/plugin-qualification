@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # The quick qualification of every plugin added or changed since the last run (plugin-qualify-sync(1)).
-# Started by plugin-qualify-sync.timer a little after boot and by plugin-qualify-sync.path when a plugin
+# Started by plugin-qualify-sync.timer a little after boot or install and by plugin-qualify-sync.path when a plugin
 # directory changes; no boot target waits for it.
 [Unit]
 Description=Qualify the plugins added or changed since the last run

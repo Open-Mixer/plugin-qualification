@@ -12,7 +12,7 @@ import { describe, expect, it } from "vitest";
 
 import { OMX_CLAP_HOST_PROFILE, OPENMIXER_CONSOLE_PROFILE } from "./host-profiles.js";
 import { HOSTING_EPOCH, JUDGED_HOST, judgedCells, judgedLayerOf, PLUGIN_DB_ENVELOPE, type JudgedLayer } from "./judged-layer.js";
-import { judgementRules, LATENCY_LINE_MS, latencyMsOf } from "./judgement-line.js";
+import { judgementRules, latencyLineMs, latencyMsOf } from "./judgement-line.js";
 import { judgeProbeOutput } from "./probe-judge.js";
 import { fixtureJson } from "./probe-output-fixtures.js";
 import { readProbeOutput } from "./probe-output.js";
@@ -37,10 +37,10 @@ const mustLayer = (x: ReturnType<typeof judgedLayerOf>): JudgedLayer => {
 };
 
 describe("the declarations a record carries", () => {
-  it("the latency line is 5 ms, and a record states it with the rules it was judged by", () => {
-    expect(LATENCY_LINE_MS).toBe(5);
+  it("the latency line is the domain's 5 ms, and a record states it with the rules it was judged by", () => {
+    expect(latencyLineMs()).toBe(5);
     const rec = recordOf();
-    expect(rec.latencyLineMs).toBe(LATENCY_LINE_MS);
+    expect(rec.latencyLineMs).toBe(latencyLineMs());
     expect(rec.rules).toBe(judgementRules());
     expect(judgementRules()).toMatch(/^plugin-qualify-rules\/\d+\.\d+$/);
   });
@@ -87,7 +87,7 @@ describe("a record's judged layer", () => {
     expect(b.host).toEqual({ name: JUDGED_HOST, version: /plugin-hostd-probe (\S+)/.exec(Object.values(rec.tool).join(" "))?.[1], hostingEpoch: HOSTING_EPOCH[JUDGED_HOST] });
     expect(b.rules).toBe(rec.rules);
     expect(b.recordSchema).toBe(rec.schema);
-    expect(b.latencyLineMs).toBe(LATENCY_LINE_MS);
+    expect(b.latencyLineMs).toBe(latencyLineMs());
     expect(b.cells).toEqual(judgedCells(rec));
     expect(b.cells.length).toBe(rec.measurements.grid.filter((p) => p.outcome === "probe.ok").length);
   });
@@ -116,7 +116,7 @@ describe("a record's judged layer", () => {
     expect((rendered(layerOf(old as QualificationRecord)) as unknown as { reason: string }).reason).toMatch(/no rules/);
     const l = mustLayer(layerOf(old as QualificationRecord, { judgedBy: "0.19.1" }));
     expect(l.body.rules).toBe("plugin-qualify-rules/0.19");
-    expect(l.body.latencyLineMs).toBe(LATENCY_LINE_MS);
+    expect(l.body.latencyLineMs).toBe(latencyLineMs());
   });
 
   it("a record with no plugin-hostd-probe version has no layer: the host version is never guessed", () => {
@@ -147,7 +147,7 @@ describe.skipIf(reader === undefined)("the round trip through plugin-db's reader
     const here = { machineClass: "x86-64", hostName: JUDGED_HOST, hostVersion: l.body.host.version, hostingEpoch: HOSTING_EPOCH[JUDGED_HOST], rules: judgementRules(), recordSchema: rec.schema, rate: cell.rate, quantum: cell.quantum, facts: [] };
     const a = read(entry, here);
     expect([a.state, a.runs, a.reason, a.source, a.tier]).toEqual(["qualified", "shared", "verdict-allows", "local", "in-process"]);
-    expect(a.figures).toEqual({ rate: cell.rate, quantum: cell.quantum, latencyMs: latencyMsOf(96, cell.rate), lineMs: LATENCY_LINE_MS, standing: "within" });
+    expect(a.figures).toEqual({ rate: cell.rate, quantum: cell.quantum, latencyMs: latencyMsOf(96, cell.rate), lineMs: latencyLineMs(), standing: "within" });
     expect(read(entry, { ...here, quantum: 7 }).state).toBe("conditions-unmet");
     expect(read(entry, { ...here, machineClass: "rpi5" }).state).not.toBe("qualified");
   });

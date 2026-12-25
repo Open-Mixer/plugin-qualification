@@ -91,13 +91,11 @@ export const CLAP_SCAN_TOOL_DEFAULT = "omx-clap-scan";
 
 /**
  * The standard CLAP search path `--all` walks, in this order: every directory `CLAP_PATH` names
- * (colon-separated), then `~/.clap`, then `/usr/lib/clap`. The system directory is the same on
- * every distribution and architecture; it is never the library directory (`/usr/lib64`).
+ * (colon-separated), then the declared default list: plugin-hostd-protocol's domain `search-paths`, read by
+ * search-paths-domain.ts, never written here.
  */
 export const CLAP_PATH_ENV = "CLAP_PATH";
-export const CLAP_USER_DIR = ".clap";
-export const CLAP_SYSTEM_DIR = "/usr/lib/clap";
-/** Names a directory to read in place of `CLAP_SYSTEM_DIR`: a package root, or a test that must not see what the host installed there. */
+/** Names a directory to read in place of the declared system folders: a package root, or a test that must not see what the host installed there. */
 export const CLAP_SYSTEM_DIR_ENV = "OMX_CLAP_SYSTEM_DIR";
 
 /**

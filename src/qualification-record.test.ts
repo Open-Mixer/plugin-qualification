@@ -74,12 +74,13 @@ describe("the qualification record and the probe output it judged", () => {
     expect(record.binary.sha256).toBe("356902794a4eec2122989e072271ef995968131145db918d9a3084ce582f244b");
   });
 
-  it("keeps a run that crashed: unknown, the outcome as the reason, and the copy that shows why", () => {
+  it("keeps a run that crashed: unsuitable, the crash as the reason, and the copy that shows why", () => {
+    // a crash is a verdict, never unknown (the owner's ruling of 2026-12-10, crash-verdict.test.ts)
     const dir = join(scratch, "d");
     const text = fixtureText("plugin-crash");
     const w = writeQualification(dir, Buffer.from(text), judge(text));
-    expect(w.record.verdicts[0]).toMatchObject({ measured: false, rating: "unknown", qualified: false, deciding: "probe.crashed" });
-    expect(w.record.verdicts[0]?.reasons).toEqual([{ dimension: "rtSafety", rating: "unknown", code: "probe.crashed", params: {} }]);
+    expect(w.record.verdicts[0]).toMatchObject({ measured: true, rating: "unsuitable", qualified: false, deciding: "probe.crashed" });
+    expect(w.record.verdicts[0]?.reasons).toEqual([{ dimension: "stability", rating: "unsuitable", code: "probe.crashed", params: { step: "rt-safety", signal: "SIGSEGV", rate: 48000, quantum: 128 } }]);
     expect(w.record.probe).toMatchObject({ outcome: "probe.crashed", complete: false, meetsProtocol: false });
     expect(readFileSync(w.probePath, "utf8")).toBe(text);
   });

@@ -149,14 +149,15 @@ describe("--rejudge: a crash", () => {
     expect(row(d.record(LV2_CLEAN), "mod-host")).toMatchObject({ rating: "unsuitable", arm: "run", deciding: "mod-host.signal-SIGABRT" });
   });
 
-  it("in the probe, which took no figures, is judged as the run is: not measured, no word, the state's outcome still crashed, nothing owed", async () => {
+  it("in the probe, which took no figures, is judged a verdict: unsuitable, the pin refused, the state's outcome still crashed, nothing owed", async () => {
+    // a crash is a verdict, never unknown (the owner's ruling of 2026-12-10, crash-verdict.test.ts)
     const d = device([LV2_CRASHED]);
     await rejudge(d);
     const r = d.record(LV2_CRASHED);
-    expect(row(r, "omx-clap-host")).toMatchObject({ rating: "unknown", measured: false, qualified: false, deciding: "probe.crashed" });
-    expect(row(r, "openmixer-pi-8gb")).toMatchObject({ rating: "unknown", measured: false, deciding: "probe.crashed" });
+    expect(row(r, "omx-clap-host")).toMatchObject({ rating: "unsuitable", measured: true, qualified: false, deciding: "probe.crashed" });
+    expect(row(r, "openmixer-pi-8gb")).toMatchObject({ rating: "unsuitable", measured: true, deciding: "probe.crashed" });
     expect(r.tiers.offeredOn).toEqual([]);
-    expect(d.pins()[0]!.verdict).toBeUndefined();
+    expect(d.pins()[0]!.verdict).toBe("refused");
     expect(Object.values(d.state().entries)[0]!.plugins[0]).toMatchObject({ outcome: "crashed", code: "probe.crashed" });
     expect(owesOf(r)).toEqual([]);
   });
@@ -496,7 +497,7 @@ describe("--memory-only then --rejudge", () => {
     const { id, sha, format } = idOf(LV2_CRASHED);
     await memoryPassOf(d, fakeRunner(id, sha, format, []));
     await rejudge(d);
-    expect(row(d.record(LV2_CRASHED), "openmixer-pi-8gb")).toMatchObject({ rating: "unknown", measured: false, deciding: "probe.crashed" });
+    expect(row(d.record(LV2_CRASHED), "openmixer-pi-8gb")).toMatchObject({ rating: "unsuitable", measured: true, deciding: "probe.crashed" });
   });
 });
 

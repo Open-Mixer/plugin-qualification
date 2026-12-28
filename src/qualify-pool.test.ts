@@ -34,6 +34,7 @@ import {
   judgePoolRun,
   owesPool,
   pinAfterPool,
+  pinFromRecordWithPool,
   poolWordOf,
   spawnedPoolRunner,
   watchOnHelpers,
@@ -188,6 +189,18 @@ function record(over: { format?: string; rating?: string; steps?: RunStep[]; run
     ...(over.run === false ? {} : { run: { id: "r", steps: over.steps ?? [{ step: "probe", result: "probe.ok" }] } }),
   } as unknown as QualificationRecord;
 }
+
+describe("the pin a record gives back with its pool word", () => {
+  const measured = (rating: string): QualificationRecord =>
+    ({ ...record({ rating, steps: [{ step: "isolated", result: "isolated" }, { step: POOL_STEP, result: POOL_RESULT.cores }] }), binary: { path: "a.clap", files: [{ path: "a.clap", sha256: "f0" }], layout: { scheme: "omx-layout/1", sha256: "f1" } } }) as unknown as QualificationRecord;
+
+  it("the measured pool word comes back with the pin; a plugin rated unsuitable comes back refused, without one", () => {
+    expect(pinFromRecordWithPool(measured("conditional"), "/b", "omx-clap-host")).toMatchObject({ verdict: "isolated", pool: "cores" });
+    const refused = pinFromRecordWithPool(measured("unsuitable"), "/b", "omx-clap-host");
+    expect(refused?.verdict).toBe("refused");
+    expect(refused).not.toHaveProperty("pool");
+  });
+});
 
 describe("what owes the step", () => {
   it("a CLAP plugin judged in a pass with steps, not refused, with no decided pool step", () => {

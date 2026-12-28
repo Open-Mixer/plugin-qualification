@@ -5,15 +5,15 @@
  * Each test fails with the name of what is missing until the repository that owns the commands ships it
  * (`command missing: plugin-qualification-db-write`, `unknown verb counts`), and turns green as each lands.
  *
- * Nothing here writes a layer: a refusal writes nothing, and the read verbs only read. The positive round trip (put, query,
- * delete) is proved against the stand-in of `store-fake.support.ts` in `qualification-store.test.ts`, and against the
- * commands once they take a layer path the tests may name.
+ * Every layer written here is one of the test's own (`--root`). The sync's whole round trip (put, query, delete) is proved
+ * against the stand-in of `store-fake.support.ts` in `qualification-store.test.ts`.
  */
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { cpus, tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { DatabaseSync } from "node:sqlite";
+import { afterAll, describe, expect, it, vi } from "vitest";
 
 import { FIXTURES, LV2_CLEAN } from "./qualify-rejudge.support.js";
 import { shippedHostProfile, type HostProfile } from "./host-profiles.js";
@@ -22,6 +22,7 @@ import { buildQualificationRecord } from "./qualification-record.js";
 import { readProbeOutput } from "./probe-output.js";
 import { storeExport } from "./store-export.support.js";
 import { prequalifierDepth, QualificationStore, SPAWNED_STORE } from "./qualification-store.js";
+import { defaultProbe, runSpoolOnce } from "./qualify-spool.js";
 
 const WRITE = process.env["PLUGIN_QUALIFICATION_DB_WRITE"] ?? "plugin-qualification-db-write";
 const READ = process.env["PLUGIN_QUALIFICATION_DB"] ?? "plugin-qualification-db";
@@ -121,6 +122,42 @@ describe("QualificationStore.put puts through the writer the sync runs, in a lay
   });
 });
 
+describe("a quick check that ends without figures is a refusal in the store, on a machine with only our packages", () => {
+  // `sh -c` in the place of plugin-qualify-sync: how a check ends is the kernel's word, not a stand-in's; the rest is the runner's own (defaultProbe, defaultNoFigures)
+  it.each([
+    { what: "it runs past its time", ends: "sleep 60", budgetMs: 300, reason: "probe.timeout", uri: "clap:/usr/lib64/clap/fx.clap#org.example.fx", key: ["clap", "org.example.fx"] },
+    { what: "its memory runs out", ends: "kill -KILL $$", budgetMs: 60_000, reason: "probe.memory-limit", uri: "clap:/usr/lib64/clap/fx.clap", key: ["clap", "clap:/usr/lib64/clap/fx.clap"] },
+    { what: "it is killed", ends: "kill -SEGV $$", budgetMs: 60_000, reason: "probe.crashed", uri: "urn:example:fx", key: ["lv2", "urn:example:fx"] },
+  ])("$what: the store holds $reason for the files the daemon named", async ({ ends, budgetMs, reason, uri, key }) => {
+    const spoolDir = join(mkdtempSync(join(root, "spool-")), "qualify");
+    const [store, bin] = [join(spoolDir, "..", "store"), join(spoolDir, "..", "bin")];
+    for (const dir of [spoolDir, store, bin]) mkdirSync(dir);
+    // the writer as installed, its layer in the test's directory; no directory is named, and pkg-config knows none of the -devel packages
+    const installed = spawnSync("sh", ["-c", `command -v ${WRITE}`], { encoding: "utf8" }).stdout.trim();
+    writeFileSync(join(bin, "plugin-qualification-db-write"), `#!/bin/sh\nexec '${installed}' "$@" --root '${store}'\n`, { mode: 0o755 });
+    vi.stubEnv("PATH", `${bin}:${process.env["PATH"] ?? ""}`);
+    vi.stubEnv("PLUGIN_QUALIFICATION_DB_WRITE", undefined);
+    vi.stubEnv("OMX_CONTRACT_PATH", undefined);
+    vi.stubEnv("PKG_CONFIG_PATH", undefined);
+    vi.stubEnv("PKG_CONFIG_LIBDIR", store);
+    const files = [{ path: "z.ttl", sha256: "1".repeat(64) }, { path: "fx.so", sha256: "2".repeat(64) }];
+    writeFileSync(join(spoolDir, "fx.request"), `uri ${uri}\n${files.map((f) => `file ${f.path} ${f.sha256}\n`).join("")}`);
+    try {
+      const out = await runSpoolOnce({ spoolDir, budgetMs, quick: ["sh", "-c", ends], scope: "user" }, { audioCpus: () => [], onlineCpus: () => cpus().map((_, i) => i), probe: defaultProbe });
+      expect(out).toEqual([{ uri, refused: reason }]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    const db = new DatabaseSync(join(store, "qualification.sqlite"), { readOnly: true });
+    try {
+      expect(db.prepare("SELECT format, uri, host, reason, path, sha256 FROM no_figures JOIN no_figures_file USING (nf_id) ORDER BY ord").all().map((r) => Object.values(r)))
+        .toEqual([files[1]!, files[0]!].map((f) => [...key, "omx-clap-host", reason, f.path, f.sha256]));
+    } finally {
+      db.close();
+    }
+  });
+});
+
 describe("every optional field the writer maps is put, not refused as unmapped", () => {
   it("a record with the line, the rules, a cell's latency in ms, the plugin's name, the pool figures and a history block", () => {
     const r = JSON.parse(JSON.stringify(record())) as Record<string, any>;
@@ -178,6 +215,13 @@ describe("plugin-qualification-db reads what the sync asks of it", () => {
     if (out.status === 2) throw new Error(`unknown flag --records or --layer: ${out.stderr.trim()}`);
     verdict(out, "query --records");
     expect(linesOf(out.stdout).map((l) => Object.keys(l))).toEqual([["layer", "sha256", "format", "uri", "offer", "host_class", "set", "record"]]);
+  });
+
+  it("query --json --records --layer base --rate --quantum: the shipped records at one cell, none without a base", () => {
+    const out = run(READ, ["query", "--json", "--records", "--layer", "base", "--host-class", "no-such-class", "--rate", "48000", "--quantum", "128", ...layer()]);
+    if (out.status === 2) throw new Error(`the reader takes no --layer beside a cell: ${out.stderr.trim()}`);
+    verdict(out, "query --records --layer base --rate --quantum");
+    expect(out.stdout).toBe("");
   });
 
   it("query --json --records refuses --rate: a record is not a cell", () => {

@@ -27,8 +27,8 @@
  * port reads. An instrument is quiet and cheap until a voice plays, so what a note on does inside
  * `process()` is only seen here.
  *
- * Then the cost (the cost arm): at every rate the plugin is run again with every parameter swept,
- * the sweep's noise on every audio input, and each `process()` is timed. An instrument (a note
+ * Then the cost (the cost arm): at every rate the plugin is run again with every parameter at its default,
+ * noise on every audio input of an effect, and each `process()` is timed. An instrument (a note
  * input, and no main audio input or the instrument feature) also holds notes down, at velocity
  * 127, spread across the keyboard, for the whole run: as many as the voice capacity it declares
  * through `voice-info` after `activate` at that rate (basis `declared`), or, when it declares
@@ -957,17 +957,22 @@ static int64_t now_ns(void) {
   return (int64_t)t.tv_sec * 1000000000 + t.tv_nsec;
 }
 
-/*
- * One timed run of the cost arm into c. With sweep, every parameter is moved across its range through events, a block's
- * worth at a time, as the RT sweep moves them, and every audio input hears the sweep's noise; an instrument (notes) also
- * holds its notes, all struck in the first block and never let go: held_fixed of them when given, else the count
- * cost_rate's rule picks. Without sweep (the voice curve) every parameter stays at its default and an instrument's
- * inputs carry silence, so the run is what a played instrument costs. Each process() is timed alone; the warm-up head
- * is dropped and the rest folded into nanoseconds per sample.
+/**
+ * One timed run of the cost arm into c: what the plugin costs in steady play, every parameter still at its default. An
+ * effect hears noise at every audio input; an instrument (notes) hears silence there and holds its notes, all struck in
+ * the first block and never let go: held_fixed of them when given, else the count cost_rate's rule picks. No parameter
+ * moves while the blocks are timed: a plugin may rebuild its state on a move (a reverb its delay lines, an equaliser its
+ * filters), and a parameter moved in every block timed that rebuild and not the playing (plugin-hostd#193). What a move
+ * does to the audio thread is the real-time sweep's to say. Each process() is timed alone; the warm-up head is dropped
+ * and the rest folded into nanoseconds per sample.
+ * PRE: `p` is not NULL and not activated; frames and blocks are positive; rows holds n_rows; c is not NULL.
+ * POST: *c holds the count of blocks and the median, p95, least and greatest cost, or c->unmeasured and c->detail say
+ *   why there is no figure.
  */
 static void cost_time(const clap_plugin_t *p, double rate, uint32_t frames, uint32_t blocks, const struct param_row *rows,
-                      uint32_t n_rows, int clap_dialect, const struct options *o, int notes, int sweep, uint32_t held_fixed,
+                      uint32_t n_rows, int clap_dialect, const struct options *o, int notes, uint32_t held_fixed,
                       struct cost_at *c) {
+  OMXC_PRE(p && c && frames > 0 && blocks > 0 && (rows || n_rows == 0));
   const clap_plugin_audio_ports_t *ports = p->get_extension(p, CLAP_EXT_AUDIO_PORTS);
   struct port_set ins, outs;
   uint32_t main_in, main_out, others;
@@ -1019,9 +1024,8 @@ static void cost_time(const clap_plugin_t *p, double rate, uint32_t frames, uint
         note_key(clap_dialect, 0, 0, held_key(k, c->held), 0.0);
         note_key(clap_dialect, 0, 1, held_key(k, c->held), HELD_VELOCITY);
       }
-    /* without the sweep, the first blocks put every parameter back to its default: the instance may come from a
-     * swept run */
-    for (uint32_t k = 0; !sweep && k < EVENTS_PER_BLOCK && b * EVENTS_PER_BLOCK + k < n_rows; k++) {
+    /* the first blocks put every parameter back to its default: the instance may come from the real-time sweep */
+    for (uint32_t k = 0; k < EVENTS_PER_BLOCK && b * EVENTS_PER_BLOCK + k < n_rows; k++) {
       const struct param_row *row = &rows[b * EVENTS_PER_BLOCK + k];
       union any_event *e = note_event(0, CLAP_EVENT_PARAM_VALUE, sizeof(clap_event_param_value_t));
       if (!e) break;
@@ -1033,24 +1037,11 @@ static void cost_time(const clap_plugin_t *p, double rate, uint32_t frames, uint
       e->param.key = -1;
       e->param.value = row->def;
     }
-    for (uint32_t k = 0; sweep && k < n_rows && k < EVENTS_PER_BLOCK; k++) {
-      const uint32_t row = (b * EVENTS_PER_BLOCK + k) % n_rows;
-      const double frac = (double)((b * 7u + row * 13u) % 101u) / 100.0;
-      union any_event *e = note_event(0, CLAP_EVENT_PARAM_VALUE, sizeof(clap_event_param_value_t));
-      if (!e) break;
-      e->param.param_id = rows[row].id;
-      e->param.cookie = rows[row].cookie;
-      e->param.note_id = -1;
-      e->param.port_index = -1;
-      e->param.channel = -1;
-      e->param.key = -1;
-      e->param.value = sweep_value(&rows[row], frac);
-    }
     for (uint32_t k = 0; k < ins.count; k++)
         for (uint32_t ch = 0; ch < ins.buf[k].channel_count; ch++)
           for (uint32_t i = 0; i < frames; i++) {
             seed = seed * 1664525u + 1013904223u;
-            ins.chan[k][ch][i] = sweep || !notes ? ((float)(seed >> 8) / 16777216.0f - 0.5f) * 0.5f : 0.0f;
+            ins.chan[k][ch][i] = !notes ? ((float)(seed >> 8) / 16777216.0f - 0.5f) * 0.5f : 0.0f;
           }
     const int64_t t0 = now_ns();
     run_block(p, &ins, &outs, frames, &steady, NULL);
@@ -1071,17 +1062,23 @@ static void cost_time(const clap_plugin_t *p, double rate, uint32_t frames, uint
   c->max = timed[blocks - 1];
   c->blocks = blocks;
   free(ns);
+  OMXC_POST(c->min <= c->median && c->median <= c->p95 && c->p95 <= c->max);
 }
 
-/* One rate of the cost arm: the main cost under the parameter sweep, then for an instrument the voice curve, a run per
- * count of --curve with every parameter at its default. */
+/**
+ * One rate of the cost arm: the main cost, then for an instrument the voice curve, a run per count of --curve.
+ * PRE: as cost_time; r is below the length of f->cost.
+ * POST: f->cost[r] holds the main cost and for an instrument the curve one entry per count asked.
+ */
 static void cost_rate(const clap_plugin_t *p, double rate, uint32_t frames, uint32_t blocks, const struct param_row *rows,
                       uint32_t n_rows, int clap_dialect, const struct options *o, struct facts *f, uint32_t r) {
-  cost_time(p, rate, frames, blocks, rows, n_rows, clap_dialect, o, f->cost_notes, 1, 0, &f->cost[r]);
+  OMXC_PRE(o && f && r < sizeof f->cost / sizeof f->cost[0] && o->n_curve <= sizeof f->curve[0] / sizeof f->curve[0][0]);
+  cost_time(p, rate, frames, blocks, rows, n_rows, clap_dialect, o, f->cost_notes, 0, &f->cost[r]);
   if (!f->cost_notes) return;
   f->n_curve = o->n_curve;
   for (uint32_t i = 0; i < o->n_curve; i++)
-    cost_time(p, rate, frames, blocks, rows, n_rows, clap_dialect, o, 1, 0, o->curve[i], &f->curve[r][i]);
+    cost_time(p, rate, frames, blocks, rows, n_rows, clap_dialect, o, 1, o->curve[i], &f->curve[r][i]);
+  OMXC_POST(f->n_curve == o->n_curve);
 }
 
 /* ---- the footprint ---- */

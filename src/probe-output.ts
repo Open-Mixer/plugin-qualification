@@ -17,6 +17,7 @@
  * - `probe.format.invalid`: anything else that is not the document: not JSON, a verdict inside it
  *   (the format has no field for one), a missing required block, a malformed figure.
  */
+import { ensure } from "./contract-check.js";
 import { createHash } from "node:crypto";
 
 import { probeOutcome } from "./probe-domain.js";
@@ -143,6 +144,13 @@ export interface ProbeIdleState {
   readonly usageDelta: number;
 }
 
+/** What a run was asked: its rates in their order, and its quantum and blocks when they were named. */
+export interface ProbeAsked {
+  readonly rates: readonly number[];
+  readonly quantum?: number;
+  readonly blocks?: number;
+}
+
 export interface ProbeOutput {
   readonly formatVersion: string;
   readonly run: {
@@ -155,6 +163,10 @@ export interface ProbeOutput {
     readonly protocol: { readonly name: string; readonly version: number };
     readonly tools: Readonly<Record<string, string>>;
     readonly via: string;
+    /** What the run was asked, as the runner recorded it. */
+    readonly request?: ProbeAsked;
+    /** Each run of a merged output: how it ended and the cells it was asked. */
+    readonly parts?: readonly (ProbeAsked & { readonly outcome: string })[];
   };
   readonly plugin: {
     readonly format: "clap" | "lv2";
@@ -484,13 +496,34 @@ function readBinary(v: unknown): ProbeOutput["binary"] {
   };
 }
 
+/**
+ * What a run was asked, of the document's `where`.
+ * PRE: none (the value is what the file holds).
+ * POST: the rates in their order, the quantum and the blocks only when named; anything else is refused by a throw.
+ */
+function readAsked(v: unknown, where: string): ProbeAsked {
+  const o = record(v, where);
+  const asked: ProbeAsked = {
+    rates: list(o, "rates", where).map((rate) => posInt({ rate }, "rate", where)),
+    ...optional("quantum", o["quantum"] === undefined ? undefined : posInt(o, "quantum", where)),
+    ...optional("blocks", o["blocks"] === undefined ? undefined : posInt(o, "blocks", where)),
+  };
+  ensure(asked.rates.length === (o["rates"] as unknown[]).length && asked.quantum === o["quantum"] && asked.blocks === o["blocks"], "readAsked: what the document names, and nothing else");
+  return asked;
+}
+
+/**
+ * The document's `run` block.
+ * PRE: none (the value is what the file holds).
+ * POST: every field the format requires, and the optional ones the document names; a missing or malformed one is refused by a throw.
+ */
 function readRun(v: unknown): ProbeOutput["run"] {
   const o = record(v, "run");
   const protocol = record(o["protocol"], "run.protocol");
   const toolsIn = record(o["tools"], "run.tools");
   const tools: Record<string, string> = {};
   for (const [k, value] of Object.entries(toolsIn)) if (typeof value === "string") tools[k] = value;
-  return {
+  const run: ProbeOutput["run"] = {
     id: str(o, "id", "run"),
     startedAt: str(o, "startedAt", "run"),
     elapsedMs: count(o, "elapsedMs", "run"),
@@ -500,7 +533,11 @@ function readRun(v: unknown): ProbeOutput["run"] {
     protocol: { name: str(protocol, "name", "run.protocol"), version: posInt(protocol, "version", "run.protocol") },
     tools,
     via: str(o, "via", "run"),
+    ...optional("request", o["request"] === undefined ? undefined : readAsked(o["request"], "run.request")),
+    ...optional("parts", o["parts"] === undefined ? undefined : list(o, "parts", "run").map((p) => ({ ...readAsked(p, "run.parts"), outcome: outcome(record(p, "run.parts"), "run.parts") }))),
   };
+  ensure(run.outcome === o["outcome"] && (run.parts === undefined) === (o["parts"] === undefined) && (run.request === undefined) === (o["request"] === undefined), "readRun: the outcome as written, and the request and the parts exactly when the document names them");
+  return run;
 }
 
 function readPlugin(v: unknown): ProbeOutput["plugin"] {

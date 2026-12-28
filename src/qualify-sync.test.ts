@@ -491,8 +491,10 @@ describe("a sweep over a good CLAP, one that crashes at load, one that hangs and
     expect(good.binary.path).toBe("rt-safe.clap");
     // the sync wrote the store and no file: none of the records of the old layer exists under any directory it used
     expect(readdirSync(m.out).filter((f) => /\.(qualification|probe|unmeasured)\.json$/.test(f))).toEqual([]);
-    expect(readdirSync(join(m.out, "descriptors")).some((f) => f.startsWith(GOOD_ID))).toBe(true);
-  });
+    expect(readdirSync(join(m.out, "descriptors")).some((f) => f.startsWith(GOOD_ID)), r.stderr).toBe(true);
+    // the limit is for a sync that never ends: most of the time is its isolated steps' turns behind the other files' (the
+    // turn is the machine's), which the hanger's bound above leaves out
+  }, 300_000);
 
   needs(tools, "a second run skips everything and leaves the pins as they were, and no run writes a pin file", () => {
     const before = statePinsText(join(m.out, "state.json"));

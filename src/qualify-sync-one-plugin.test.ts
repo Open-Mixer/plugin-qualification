@@ -8,6 +8,7 @@
  * quiet machine's, so the planner reads the plugin's cost as unknown, and the next idle scan measures it again whole.
  * The scanner, the probe runner and plugin-hostd are stand-ins (shell scripts), as in qualify-sync-multi-id.test.ts.
  */
+import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -16,7 +17,7 @@ import { afterAll, beforeEach, describe, expect, it } from "vitest";
 
 import { parsePinLine } from "./pins-file.js";
 import { fileSha256, MEASURED_UNDER_LOAD, parseSyncArgs, readSyncState, resolveSyncSettings, runSync } from "./qualify-sync.js";
-import { searchPathOf, splitPathFlags } from "./hostd-search-path.support.js";
+import { searchPathClause, searchPathOf, splitPathFlags } from "./hostd-search-path.support.js";
 import { QualificationStore } from "./qualification-store.js";
 import { fakeStore } from "./store-fake.support.js";
 import { statePins } from "./sync-pins.support.js";
@@ -55,6 +56,8 @@ function stands() {
   writeFileSync(join(root, "probe.json"), PROBE);
   // every file the probe runner was asked to measure, one a line: "never a scan" is read here
   const measured = join(root, "measured.log");
+  // the words each of those runs was started with, one run a line
+  const started = join(root, "started.log");
   const script = (name: string, body: string): string => {
     const p = join(root, name);
     writeFileSync(p, `#!/bin/sh\n${body}\n`);
@@ -67,6 +70,7 @@ function stands() {
   const runner = script(
     "probe-runner",
     `${DESCRIBE_STAND_IN}
+echo "$*" >> ${JSON.stringify(started)}
 while [ "$1" != "--out" ]; do shift; done; o="$2"; shift 2; while [ "\${1#--}" != "$1" ]; do shift 2; done; f="$1"; id="$2"
 echo "$f" >> ${JSON.stringify(measured)}
 s=$(sha256sum "$f" | cut -d" " -f1)
@@ -94,7 +98,8 @@ sed -e "s|\\"id\\": \\"org.example.plate\\"|\\"id\\": \\"$id\\"|" -e "s|/usr/lib
   };
   const descriptors = (): string[] => (existsSync(join(out, "descriptors")) ? readdirSync(join(out, "descriptors")) : []);
   const measuredFiles = (): string[] => (existsSync(measured) ? [...new Set(readFileSync(measured, "utf8").split("\n").filter((l) => l !== ""))] : []);
-  return { env, fileOf, out, settings, pins, descriptors, measuredFiles };
+  const runs = (): string[][] => (existsSync(started) ? readFileSync(started, "utf8").split("\n").filter((l) => l !== "").map((l) => l.split(" ")) : []);
+  return { root, env, flags, fileOf, out, settings, pins, descriptors, measuredFiles, runs };
 }
 
 describe("plugin-qualify-sync --plugin: one plugin, never a scan", () => {
@@ -157,6 +162,27 @@ describe("plugin-qualify-sync --plugin: one plugin, never a scan", () => {
     expect(scan?.qualified).toBe(2);
     expect(readSyncState(settings.stateFile).entries[clapAddress(m.fileOf(A))]?.runCondition).toBeUndefined();
     expect(fake.user().map((r) => r.uri).sort()).toEqual([A, B]);
+  });
+
+  it.each([
+    { said: ["--quiet-machine"], quiet: true, what: "the word reaches every run of the probe" },
+    { said: [], quiet: false, what: "a scan started without it, by root too, keeps every run below the audio threads" },
+  ])("--quiet-machine $said: $what", ({ said, quiet }) => {
+    const m = stands();
+    const { argv, lv2, clap } = splitPathFlags([...m.flags, "--plugin", clapAddress(m.fileOf(A), A), ...said]);
+    // the program itself asks plugin-hostd for the search path, and for a plugin's files as before
+    const hostd = join(m.root, "plugin-hostd-with-path");
+    writeFileSync(hostd, `#!/bin/sh\n${searchPathClause(lv2, clap)}\nexec ${JSON.stringify(m.env["PLUGIN_HOSTD"])} "$@"\n`, { mode: 0o755 });
+    const env = { ...m.env, PLUGIN_HOSTD: hostd, HOME: m.root, PLUGIN_DB_STORE: join(m.root, "store") };
+    const r = spawnSync(process.execPath, [join(PKG, "bin", "plugin-qualify-sync.mjs"), ...argv], { encoding: "utf8", env });
+    const runs = m.runs();
+    expect(runs.length, r.stderr).toBeGreaterThan(0);
+    for (const words of runs) expect([words[0], words.includes("--quiet-machine")], words.join(" ")).toEqual(["run", quiet]);
+  });
+
+  it("a machine cannot be quiet and under load", () => {
+    const both = parseSyncArgs(["--plugin", "urn:x", "--under-load", "--quiet-machine"]);
+    expect(both).toEqual({ ok: false, error: "--under-load says that sound plays and --quiet-machine that none does: one of the two" });
   });
 
   it("--under-load goes only with --plugin, and --plugin with no other pass", () => {

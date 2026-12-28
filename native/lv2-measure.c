@@ -1135,11 +1135,15 @@ struct note_curve {
 
 /* measure_cost's count of notes when set: the curve's, in place of OMX_PROBE_NOTES */
 static long cost_held_override;
-/* set for the curve: every control stays at its default while the notes are held, so the curve is what a played
- * instrument costs (the Pi measurements' method); the main cost keeps its parameter sweep, a cell of its own */
-static int cost_at_defaults;
 
+/** What the plugin costs in steady play: every control stays at its default while the blocks are timed. A plugin may
+ * rebuild its state when a control moves (a reverb its delay lines, an equaliser its filters), and a control moved in
+ * every block timed that rebuild and not the playing (plugin-hostd#193); what a move does to the audio thread is the
+ * real-time sweep's to say.
+ * PRE: H names a plugin that can be instantiated at rate; block is positive; C is not NULL.
+ * POST: *C holds the figures of the timed blocks, or its unmeasured and detail say why there is none. */
 static void measure_cost(struct host *H, double rate, uint32_t block, struct cost_at *C) {
+  OMXC_PRE(H && C && rate > 0 && block > 0);
   memset(C, 0, sizeof *C);
   const int instrument = H->instrument;
   if (instrument) {
@@ -1168,7 +1172,6 @@ static void measure_cost(struct host *H, double rate, uint32_t block, struct cos
   unsigned seed = 0x636f73u;
   int sounded = 0;
   for (uint32_t b = 0; b < total; b++) {
-    if (!cost_at_defaults) rig_sweep(r, (float)((b * 7u) % 101u) / 100.0f, 0);
     /* an instrument's audio inputs get silence: it is timed playing its notes, and what it puts out is its notes,
      * never noise passed through from an input (Surge XT's LV2 has inputs) */
     if (instrument)
@@ -1206,6 +1209,7 @@ static void measure_cost(struct host *H, double rate, uint32_t block, struct cos
   C->max = timed[COST_BLOCKS - 1];
   C->blocks = COST_BLOCKS;
   free(ns);
+  OMXC_POST(C->min <= C->median && C->median <= C->p95 && C->p95 <= C->max);
   /* an instrument whose held notes never made a sound, from the strike on, was not timed playing: that is no cost under
    * notes (one that sounded and died away, a drum or a decaying patch, was played and is timed) */
   if (instrument && H->n_audio_out > 0 && !sounded)
@@ -1731,11 +1735,16 @@ struct cost_pass {
   struct cost_at at;
 };
 
+/** The cost, in the child of its own.
+ * PRE: v is a struct cost_pass, not NULL, and this is the child the pass was started in. POST: its `at` holds measure_cost's
+ * figures or its word why there are none, at `held` notes when held is above 0. */
 static void cost_pass(void *v) {
+  OMXC_PRE(v);
   struct cost_pass *C = v;
-  if (C->held > 0) cost_held_override = C->held, cost_at_defaults = 1;
+  if (C->held > 0) cost_held_override = C->held;
   measure_cost(g_run.H, g_run.rate, g_run.block, &C->at);
-  cost_held_override = 0, cost_at_defaults = 0;
+  cost_held_override = 0;
+  OMXC_POST(C->at.unmeasured || C->at.blocks > 0);
 }
 
 static void latency_in_child(struct latency_at *L) {

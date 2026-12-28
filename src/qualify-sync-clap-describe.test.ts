@@ -43,17 +43,11 @@ const SCAN = JSON.parse(readFileSync(join(PKG, "fixtures", "describe", "omx-comp
 };
 const DESCRIBED = join(PKG, "fixtures", "describe", "omx-comp.json");
 
-/** The installed omx-contract's schema, the one a device's writer holds a descriptor to, when it is installed: the
- * checkout's pinned npm omx-contract can be older than the units plugin-hostd's describe writes (`percent`). */
-const INSTALLED_SCHEMA = "/usr/share/omx-contract/omx-contract.schema.json";
-const schemaEnv: Record<string, string> = existsSync(INSTALLED_SCHEMA) ? { OMX_CONTRACT_SCHEMA: INSTALLED_SCHEMA } : {};
-
 /** The writer can hold a document to the schema here: python3, jsonschema and omx-contract's schema are all there. */
 const writerReady = (): boolean =>
   spawnSync("python3", ["-c", "import descriptors; descriptors.SchemaValidator()"], {
     cwd: join(PKG, "tools"),
     encoding: "utf8",
-    env: { ...process.env, ...schemaEnv },
   }).status === 0;
 
 interface Control {
@@ -96,7 +90,7 @@ s=$(sha256sum "$f" | cut -d" " -f1)
 sed -e "s|\\"id\\": \\"org.example.plate\\"|\\"id\\": \\"$id\\"|" -e "s|/usr/lib64/clap/example-plate.clap|$f|" -e "s|356902794a4eec2122989e072271ef995968131145db918d9a3084ce582f244b|$s|g" -e "s|\\"example-plate.clap\\"|\\"$(basename "$f")\\"|g" ${JSON.stringify(join(root, "probe.json"))} > "$o"`,
     );
     const hostd = script("plugin-hostd", `while [ "$1" != "--pin-files" ]; do shift; done; u="$2"; p="\${u#${CLAP_PREFIX}}"; p="\${p%#*}"; echo "root $(dirname "$p")"; echo "file $(basename "$p")"`);
-    const env = { ...process.env, ...schemaEnv, OMX_CLAP_QUALIFY: scanner, OMX_RT_INTERPOSE: interposer, OMX_PROBE_RUNNER: runner, PLUGIN_HOSTD: hostd } as Record<string, string>;
+    const env = { ...process.env, OMX_CLAP_QUALIFY: scanner, OMX_RT_INTERPOSE: interposer, OMX_PROBE_RUNNER: runner, PLUGIN_HOSTD: hostd } as Record<string, string>;
     const sp = splitPathFlags([
       "--config", "/dev/null", "--clap-path", clap, "--lv2-path", join(root, "lv2"), "--lv2-extra", "",
       "--descriptor-dir", join(out, "descriptors"), "--state-file", join(out, "state.json"),

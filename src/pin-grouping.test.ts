@@ -13,6 +13,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { init, qualificationDomain } from "./qualification-domain.js";
 import "./qualification-domain-node.js";
 import { INSTALLED_CONTRACT_DIR } from "./qualification-installed-dir.js";
+import { HOSTING_CODE } from "./hosting-codes.generated.js";
 import { GROUPABLE_CODES_ITEM, groupableConditionalCodes, sharesAWorker } from "./pin-grouping.js";
 
 const SRC = dirname(fileURLToPath(import.meta.url));
@@ -42,5 +43,21 @@ describe("the groupable codes are the domain's", () => {
       .filter((f) => f.endsWith(".ts") && !f.endsWith(".test.ts") && !f.endsWith(".generated.ts"))
       .filter((f) => /new Set\(\[[^\]]*(rtSafetyOwnThreads|own-threads)/.test(readFileSync(join(SRC, f), "utf8")));
     expect(copies).toEqual([]);
+  });
+});
+
+/**
+ * The reasons that keep an isolated plugin in its own chain (QUALIFICATION_OWN_CHAIN_CONDITIONAL_CODES). plugin-hostd asks
+ * the store's reader for them, so a word no judgment writes, or one that already shares a worker, would never be noticed.
+ */
+describe("the reasons of an own chain are the domain's", () => {
+  const words = () => [...qualificationDomain().words("QUALIFICATION_OWN_CHAIN_CONDITIONAL_CODES")];
+
+  it("are the real-time faults this package writes: in the run and while it plays notes", () => {
+    expect(words()).toEqual([HOSTING_CODE.rtSafetyViolations, HOSTING_CODE.rtSafetyNotesViolations]);
+  });
+
+  it("still isolate: none of them shares a worker with another chain", () => {
+    for (const code of words()) expect(sharesAWorker("conditional", [{ rating: "conditional", code }]), code).toBe(false);
   });
 });

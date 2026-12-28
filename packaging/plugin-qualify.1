@@ -29,6 +29,10 @@ Sample rates to measure at, comma-separated (default 44100,48000,96000,192000).
 .BI \-\-quanta " list"
 Buffer sizes in frames to rate cost at, comma-separated (default 128,256,512,1024).
 .TP
+.B \-\-quiet\-machine
+Say that nothing plays on this machine: the plugins are measured at real\-time priority where the machine allows it.
+Without this word they are measured below the audio threads.
+.TP
 .BI \-\-out " dir"
 Write one JSON measurement document per run into this directory.
 .TP

@@ -9,7 +9,8 @@
  * params unmeasuredReason, fromRate and signal, the param word remove, QUALIFICATION_GROUPABLE_CONDITIONAL_CODES,
  * QUALIFICATION_NO_FIGURES_REASONS: its domain 0.1.4) and with the engine's items of the domain 0.2.0
  * (QUALIFICATION_ENGINE_REFUSALS, QUALIFICATION_DEPTHS, QUALIFICATION_SERVERS, and the behaviour run's QUALIFICATION_BEHAVIOUR_GROUPS,
- * QUALIFICATION_BEHAVIOUR_STEPS and adapter host plugin-hostd); QUALIFICATION_MACHINE_CLASSES, which nothing
+ * QUALIFICATION_BEHAVIOUR_STEPS and adapter host plugin-hostd) and the domain 0.4.0's
+ * QUALIFICATION_OWN_CHAIN_CONDITIONAL_CODES; QUALIFICATION_MACHINE_CLASSES, which nothing
  * reads, was dropped by plugin-hostd 0.21.0: the golden file lacks it and the domain must too.
  *
  *  a. golden: the domain the package reads holds the golden words;

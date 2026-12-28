@@ -15,7 +15,7 @@
  * A fake machine with no JACK server stands here: the LV2 adapter's add answers resp -201, as omx-clap-host does when it
  * gets no JACK client, and the admission is counted.
  */
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
@@ -23,7 +23,7 @@ import { afterAll, describe, expect, it } from "vitest";
 import { storedFixture } from "./distributed-records.support.js";
 import { NO_JACK_SERVER, jackServersSeen, type AdmissionRuns } from "./host-admission.js";
 import { QualificationStore } from "./qualification-store.js";
-import { machineRetry, parseSyncArgs, resolveSyncSettings, runSync, type Lv2Resolve, type SyncSettings, type SyncState } from "./qualify-sync.js";
+import { machineRetry, parseSyncArgs, requalifyQueue, resolveSyncSettings, runSync, type Lv2Resolve, type SyncSettings, type SyncState } from "./qualify-sync.js";
 import { splitPathFlags } from "./hostd-search-path.support.js";
 import { fakeStore, type FakeStore } from "./store-fake.support.js";
 
@@ -147,6 +147,53 @@ describe("a plugin the machine left unmeasured for want of a JACK server (#264)"
     expect(hosts.admitted()).toBe(2);
     expect(measuredAgain(second.lines)).toBe(1);
     expect(binaryDiffers(second.lines)).toBe(1);
+  });
+});
+
+/** A bundle that replaces the machine's own (its TTL one micro version higher, the installed binary linked in), and the machine whose hosts load it. */
+function replaced(m: ReturnType<typeof machine>): ReturnType<typeof machine> {
+  const bundle = join(m.lv2, "omx-complement-gate.lv2");
+  mkdirSync(bundle);
+  writeFileSync(join(bundle, "manifest.ttl"), readFileSync(join(m.bundle, "manifest.ttl"), "utf8").replace("<gate.so>", `<file://${join(m.bundle, "gate.so")}>`));
+  writeFileSync(join(bundle, "gate.ttl"), readFileSync(join(m.bundle, "gate.ttl"), "utf8").replace("microVersion 1", "microVersion 2"));
+  symlinkSync(join(m.bundle, "gate.so"), join(bundle, "gate.so"));
+  return { ...m, bundle, resolve: () => [{ uri: URI, bundle, binary: join(m.bundle, "gate.so") }] };
+}
+
+describe("a plugin left unmeasured that now loads from another bundle with the same binary (#137)", () => {
+  const queued = (m: ReturnType<typeof machine>, fake: FakeStore, seen: string) =>
+    requalifyQueue(m.settings, { env: {}, qualificationStore: new QualificationStore("user", { run: fake.run }), lv2Resolve: m.resolve, precondition: () => seen }).queued.map((q) => [q.key, q.reason]);
+
+  it("is in the queue and measured by the first run, as in the bundle it had, when what it needs changed", async () => {
+    const m = machine("moved-owed");
+    const fake = fakeStore();
+    const hosts = noJackHosts();
+    await sync(m, fake, hosts.runs, () => "no server");
+    expect(hosts.admitted()).toBe(1);
+    const now = replaced(m);
+    expect(queued(now, fake, "jack2=default")).toEqual([[`lv2:${URI}`, "unmeasured-here"]]);
+    const first = await sync(now, fake, hosts.runs, () => "jack2=default");
+    expect(hosts.admitted()).toBe(2);
+    expect(first.summary).toMatchObject({ skipped: 0, unmeasured: 1 });
+    expect(first.lines).toContain(`lv2:${URI}: unmeasured last run by the machine (${NO_JACK_SERVER}); measured again`);
+    expect(first.lines.filter((l) => l.includes("loaded from"))).toEqual([]);
+    const state = JSON.parse(readFileSync(m.settings.stateFile, "utf8")) as SyncState;
+    expect(state.entries[`lv2:${URI}`]).toMatchObject({ root: now.bundle, unmeasuredWhile: "jack2=default" });
+  });
+
+  it("moves with nothing measured while what it needs is as it was, and no line says a record stands", async () => {
+    const m = machine("moved-held");
+    const fake = fakeStore();
+    const hosts = noJackHosts();
+    await sync(m, fake, hosts.runs, () => "no server");
+    const now = replaced(m);
+    expect(queued(now, fake, "no server")).toEqual([]);
+    const second = await sync(now, fake, hosts.runs, () => "no server");
+    expect(hosts.admitted()).toBe(1);
+    expect(second.summary).toMatchObject({ skipped: 1, unmeasured: 0 });
+    expect(second.lines).toContain(`lv2:${URI}: loaded from ${now.bundle} now, with the same binary; it stays unmeasured`);
+    const state = JSON.parse(readFileSync(m.settings.stateFile, "utf8")) as SyncState;
+    expect(state.entries[`lv2:${URI}`]).toMatchObject({ root: now.bundle, unmeasuredWhile: "no server", plugins: [{ outcome: "unmeasured" }] });
   });
 });
 

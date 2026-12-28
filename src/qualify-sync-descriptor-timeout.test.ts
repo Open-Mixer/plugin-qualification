@@ -2,7 +2,8 @@
 // Copyright (C) 2026 Pau Aliagas <linuxnow@gmail.com>
 /**
  * The descriptor writer runs once per plugin with the budget to itself: one that hangs is recorded on its own plugin
- * (`descriptorProblem`) and the others keep their descriptors and their records. The scanner, the probe runner and
+ * (`descriptorProblem`) and the others keep their descriptors and their records; the next run writes the one that is owed
+ * and nothing else. The scanner, the probe runner and
  * `python3` are stand-ins (shell scripts), so the test needs no native build.
  */
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -37,7 +38,7 @@ const plugin = (id: string) => ({
 });
 
 describe("the descriptor writer's time", () => {
-  it("is each plugin's own: the one that hangs it is recorded, the other is not", async () => {
+  it("is each plugin's own: the one that hangs it is recorded and owed to the next run, which describes it alone and measures nothing", async () => {
     const root = mkdtempSync(join(scratch, "t-"));
     const clap = join(root, "clap");
     const out = join(root, "out");
@@ -59,10 +60,12 @@ describe("the descriptor writer's time", () => {
     script(bin, "python3", `if cat | grep -q org.example.Slow; then exec sleep 30; fi`);
     const interposer = join(root, "rt_interpose.so");
     writeFileSync(interposer, "");
+    const probed = join(root, "probed");
     const runner = script(
       root,
       "probe-runner",
-      `${DESCRIBE_STAND_IN}
+      `echo "$*" >> ${JSON.stringify(probed)}
+${DESCRIBE_STAND_IN}
 while [ "$1" != "--out" ]; do shift; done; o="$2"; shift 2; while [ "\${1#--}" != "$1" ]; do shift 2; done; f="$1"; id="$2"
 s=$(sha256sum "$f" | cut -d" " -f1)
 sed -e "s|\\"id\\": \\"org.example.plate\\"|\\"id\\": \\"$id\\"|" -e "s|/usr/lib64/clap/example-plate.clap|$f|" -e "s|356902794a4eec2122989e072271ef995968131145db918d9a3084ce582f244b|$s|g" -e "s|\\"example-plate.clap\\"|\\"$(basename "$f")\\"|g" ${JSON.stringify(join(root, "probe.json"))} > "$o"`,
@@ -80,13 +83,29 @@ sed -e "s|\\"id\\": \\"org.example.plate\\"|\\"id\\": \\"$id\\"|" -e "s|/usr/lib
     const r = resolveSyncSettings(new Map(), args.args, env, "/home/u", undefined, undefined, sp.run);
     if (!r.ok) throw new Error(r.error);
     const lines: string[] = [];
-    await runSync(r.settings, { qualificationStore: store(), env, log: (l) => lines.push(l) });
-    const state = JSON.parse(readFileSync(join(out, "state.json"), "utf8")) as SyncState;
-    const plugins = Object.values(state.entries).flatMap((e) => e.plugins);
+    const run = async () => {
+      writeFileSync(probed, "");
+      const summary = await runSync(r.settings, { qualificationStore: store(), env, log: (l) => lines.push(l) });
+      const state = JSON.parse(readFileSync(join(out, "state.json"), "utf8")) as SyncState;
+      return { summary, plugins: Object.values(state.entries).flatMap((e) => e.plugins), probed: readFileSync(probed, "utf8").split("\n").filter((l) => l !== "") };
+    };
+    const { summary, plugins } = await run();
     const slow = plugins.find((p) => p.uri.endsWith("#org.example.Slow"));
     const quick = plugins.find((p) => p.uri.endsWith("#org.example.Quick"));
     expect(slow?.descriptorProblem, lines.join("\n")).toMatch(/ETIMEDOUT/);
     expect(quick?.descriptorProblem).toBeUndefined();
     expect(quick?.outcome).toBe("qualified");
+    expect(summary?.descriptorsOwed).toBe(1);
+    expect(lines).toContainEqual(expect.stringMatching(/^1 plugin has no descriptor: /));
+
+    // the writer answers now: the next run describes the slow plugin, only it, and measures neither
+    script(bin, "python3", "cat > /dev/null");
+    const next = await run();
+    expect(next.probed, lines.join("\n")).toEqual([`describe ${slow!.uri}`]);
+    expect(next.summary).toMatchObject({ qualified: 0, skipped: 2 });
+    expect(next.summary?.descriptorsOwed).toBeUndefined();
+    expect(next.plugins.filter((p) => p.descriptorProblem !== undefined)).toEqual([]);
+    // and nothing is owed to the one after
+    expect((await run()).probed).toEqual([]);
   }, 30000);
 });

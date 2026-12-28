@@ -71,7 +71,8 @@ output schema: `hash`, `scan`, `instantiate`, `lifecycle`, `latency`, `cost`, `r
 The plugin's files are hashed first (the `hash` step), then the plugin is scanned: for a CLAP, `clap-qualify
 --json` (or `omx-clap-scan`) reads the factory and each descriptor; for an LV2, lilv reads the bundle. The scan
 also writes a **descriptor**: what the plugin says about itself (ports, controls, latency port), checked against
-omx-contract's descriptor schema. A descriptor holds no verdict.
+omx-contract's descriptor schema. A descriptor holds no verdict. When a sync cannot write one, it says why and
+counts it, and the next run writes it without measuring the plugin again.
 
 **Why it matters.** A plugin whose metadata is wrong (two ports with one symbol, a binary that cannot be read)
 cannot be addressed reliably by any host. Example: EQ10Q's `eq*qs` plugins name two output meters
@@ -186,8 +187,10 @@ named (`hosting.latency.unmeasured`, with the reason, e.g. `silent-output`), nev
 ### 8. CPU cost
 
 At each cell, every audio callback of a run of 512 blocks (after 64 warm-up blocks, the probe protocol's
-numbers, `/usr/share/plugin-hostd/probe-protocol.json`) is timed while the parameters are swept and noise plays
-into every audio input; an instrument holds its notes instead. Noise rather than a tone, because a tone excites a
+numbers, `/usr/share/plugin-hostd/probe-protocol.json`) is timed with every parameter still at its default while noise plays
+into every audio input:
+it is what the plugin costs in steady play, never what it does when a control moves, which the sweep above
+counts; an instrument holds its notes instead. Noise rather than a tone, because a tone excites a
 narrow band: AmpVTS's rate-dependent failure showed under noise and hid under a 1 kHz sine. The figure is nanoseconds per sample: the median and the 95th
 percentile, from which the share of one core a block takes is derived. Each host profile has a budget, for
 example 5 % of a core at 96000/256 for the console's own process and 25 % at 48000/256 for a jalv-style
@@ -239,7 +242,11 @@ new instance.
 A plugin the real-time step finds unsafe, or one that crashed or hung in the probe, also takes the **isolated
 step**: on a private JACK server at the host's rate and block size, under a plugin-hostd of its own, it is added
 alone, the worker list must show it alone, and a sine plays through it for a window. Only a plugin that was added,
-stayed alive and gave finite, non-silent output is placed `isolated`. An LV2 instrument is played a held note
+stayed alive and gave finite output is placed `isolated`. One that is silent as installed (a sampler with no
+sample, a convolver with no response) is placed too, and its step says `isolated.silent-output`. A
+plugin that crashed or hung in the probe has to be heard: while a plugin hangs, its worker is alive and silent. A plugin refused
+by an earlier pass is run all the same: the step replaces that verdict, it does not repeat it. The measured rating is another matter: a plugin rated
+unsuitable (it crashed, or it is over budget) stays refused whatever the step saw. An LV2 instrument is played a held note
 there; silence at or under −120 dBFS reads `unknown` (`omx-clap-host.silent-under-note`).
 
 A CLAP plugin that offers the CLAP thread pool also takes the **pool step**: its pool tasks are counted under the
@@ -409,6 +416,10 @@ plugin-hostd-probe run --rates 48000,96000 --quantum 256 \
 plugin-hostd-probe run --rates 48000 --quantum 256 \
     --out samplv1.probe.json lv2:http://samplv1.sourceforge.net/lv2
 ```
+
+When nothing plays on the machine, add `--quiet-machine`: the plugin is then measured at real-time priority where the
+machine allows it. Without that word the runner keeps it below the audio threads. `plugin-qualify` and
+`plugin-qualify-sync` take the same word for their runs.
 
 The probe output says which steps ran, how each ended (with the signal for a crash), what the runner granted
 (real-time priority, locked memory, limits) and every figure. It contains no verdict.

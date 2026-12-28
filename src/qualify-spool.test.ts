@@ -5,7 +5,8 @@
  * runs the check isolated: plugin-qualify-sync --plugin, which puts the record into the qualification store, where
  * plugin-hostd reads the verdict (the owner's ruling of 2026-11-28: never a pin file in pins_dir). These tests hold the
  * rule's gate for this repo: a spool request is qualified by that command; a check killed by a signal, an OOM kill and
- * a timeout leave no record and are kept beside the request with their outcome code; nothing is written into the pins
+ * a timeout are asked of the store's writer as the refusal of the files, by outcome code, and kept beside the request
+ * (that the writer takes it: qualification-store.contract.test.ts); nothing is written into the pins
  * directory; the process runs at idle priority on no audio CPU (a real child, read back from /proc); the spool's own
  * files are written by temporary file and rename; and a run never touches the operator's choice.
  */
@@ -51,7 +52,7 @@ function desk(): { cfg: SpoolConfig; files: { spool: string; pins: string; store
   mkdirSync(pins, { recursive: true });
   writeFileSync(join(spool, "fx-0001.request"), `uri ${URI}\nfile fx.clap ${SHA}\n`);
   writeFileSync(store, `pin_set ${URI} fx.clap=${SHA} -\n`);
-  return { cfg: { spoolDir: spool, budgetMs: 1000, quick: ["plugin-qualify-sync"], writer: ["plugin-qualification-db-write"], scope: "user" }, files: { spool, pins, store, accepted: `${store}.accepted` } };
+  return { cfg: { spoolDir: spool, budgetMs: 1000, quick: ["plugin-qualify-sync"], scope: "user" }, files: { spool, pins, store, accepted: `${store}.accepted` } };
 }
 
 /** The figure-less records the spool asked the writer for: (uri, reason) */
@@ -122,7 +123,7 @@ describe("a spool request is qualified into the store, never into the pins direc
     writeFileSync(sync, `#!/bin/sh\nprintf '%s\\n' "$@" > ${said}\n`, { mode: 0o755 });
     const iso = isolationFor([0], [0, 1]);
     if (!iso.ok) throw new Error(iso.error);
-    const end = await defaultProbe({ uri: URI, files: [] }, iso, { spoolDir: root, budgetMs: 10_000, quick: [sync, "--system"], writer: [], scope: "user" });
+    const end = await defaultProbe({ uri: URI, files: [] }, iso, { spoolDir: root, budgetMs: 10_000, quick: [sync, "--system"], scope: "user" });
     expect(end).toEqual({ kind: "exited", code: 0 });
     expect(readFileSync(said, "utf8").trim().split("\n")).toEqual(["--system", "--plugin", URI]);
   });
@@ -141,11 +142,13 @@ describe("a spool request is qualified into the store, never into the pins direc
   });
 
   it("the figure-less record is the writer's no-figures verb, the files the daemon hashed in byte order", () => {
-    const argv = noFiguresArgv({ spoolDir: "/s", budgetMs: 1, quick: [], writer: ["plugin-qualification-db-write"], scope: "system" },
+    const argv = noFiguresArgv({ spoolDir: "/s", budgetMs: 1, quick: [], scope: "system" },
       { uri: URI, files: [{ path: "z.ttl", sha256: SHA }, { path: "a.so", sha256: SHA }] }, "probe.timeout");
-    expect(argv).toEqual(["plugin-qualification-db-write", "no-figures", "--scope", "system", "--format", "clap", "--uri", "org.example.fx",
+    expect(argv).toEqual(["no-figures", "--scope", "system", "--format", "clap", "--uri", "org.example.fx",
       "--host", "omx-clap-host", "--reason", "probe.timeout", "--file", `a.so=${SHA}`, "--file", `z.ttl=${SHA}`]);
     expect(storeKeyOf("lv2:urn:x")).toEqual({ format: "lv2", uri: "urn:x" });
+    expect(storeKeyOf("lv2://host/x")).toEqual({ format: "lv2", uri: "lv2://host/x" });
+    expect(storeKeyOf("lv2:lv2://host/x")).toEqual({ format: "lv2", uri: "lv2://host/x" });
   });
 
   it("a run that failed otherwise, or a record the writer refused, leaves the store as it was", async () => {

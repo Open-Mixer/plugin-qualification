@@ -43,9 +43,10 @@ const SYNTH_MIDI = join(FIXTURES, "synth-midi.clap");
 const SYNTH_INPUT = join(FIXTURES, "synth-input.clap");
 const SYNTH_ALLOC = join(FIXTURES, "synth-alloc.clap");
 const SYNTH_SWEEP = join(FIXTURES, "synth-sweep.clap");
+const SYNTH_MOVED = join(FIXTURES, "synth-moved.clap");
 const SYNTH_DECAY = join(FIXTURES, "synth-decay.clap");
 const SAFE = join(FIXTURES, "rt-safe.clap");
-const BUILT = [clapQualifyToolPath(), rtInterposePath(), SYNTH, SYNTH_VOICES, SYNTH_NO_VOICES, SYNTH_MIDI, SYNTH_INPUT, SYNTH_ALLOC, SYNTH_SWEEP, SAFE].every((p) => existsSync(p));
+const BUILT = [clapQualifyToolPath(), rtInterposePath(), SYNTH, SYNTH_VOICES, SYNTH_NO_VOICES, SYNTH_MIDI, SYNTH_INPUT, SYNTH_ALLOC, SYNTH_SWEEP, SYNTH_MOVED, SAFE].every((p) => existsSync(p));
 
 function live(name: string, body: () => void): void {
   it(name, (ctx) => {
@@ -122,24 +123,23 @@ describe("clap-qualify, live — an instrument's cost is taken with notes held",
     timing("a decaying patch's CLAP curve rises with the notes held", () => expect(sixteen!).toBeGreaterThan(3 * one!));
   });
 
-  live("the voice curve is timed at each count with every parameter at its default; the main cost keeps the sweep", () => {
-    // the fixture burns a large load whenever its gain leaves its default (1.0): the sweep makes the main cost explode,
-    // and the curve, what a played instrument costs, reads the plain synth's figures and grows with the notes
+  live("the cost and the voice curve are timed with every parameter still: a cost only a moved parameter causes stays out of both", () => {
+    // the fixture burns a large load whenever its gain is off 1.0, its default: the main cost and the curve stay far
+    // under that load, taken at rest from the same synth whose default is off 1.0, and the curve grows with the notes
     const [swept] = qualifyClap(SYNTH_SWEEP, undefined, { rates: [RATE], probeNotes: 16, curve: [1, 16] });
-    const [plain] = qualifyClap(SYNTH, undefined, { rates: [RATE], probeNotes: 16, curve: [1, 16] });
+    const [moved] = qualifyClap(SYNTH_MOVED, undefined, { rates: [RATE], probeNotes: 16 });
     const s = figure(swept!.cost?.perRate[String(RATE)]);
-    const p = figure(plain!.cost?.perRate[String(RATE)]);
+    const m = figure(moved!.cost?.perRate[String(RATE)]);
     expect(s.voiceCurve?.map((e) => e.held)).toEqual([1, 16]);
     const [s1, s16] = s.voiceCurve!.map((e) => e.nsPerSampleMedian!);
-    const p16 = p.voiceCurve![1]!.nsPerSampleMedian!;
     timing("the CLAP voice curve is timed at defaults and grows with the notes", () => {
-      expect(s.nsPerSampleMedian).toBeGreaterThan(5 * p.nsPerSampleMedian);
-      expect(s16!).toBeLessThan(2 * p16);
+      expect(s.nsPerSampleMedian).toBeLessThan(m.nsPerSampleMedian / 5);
+      expect(s16!).toBeLessThan(m.nsPerSampleMedian / 5);
       expect(s16!).toBeGreaterThan(3 * s1!);
     });
   });
 
-  live("an effect is timed under the sweep's noise and holds no note", () => {
+  live("an effect is timed under noise and holds no note", () => {
     const [l] = qualifyClap(SAFE, undefined, { rates: [RATE], probeNotes: 16 });
     expect(l!.cost?.stimulus).toBe("noise");
     expect(figure(l!.cost?.perRate[String(RATE)]).voices).toBeUndefined();

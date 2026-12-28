@@ -265,8 +265,8 @@ export const DESCRIPTOR_HASH_PREFIX = 12;
 
 /**
  * The one descriptor schema both scanners hold a file to: omx-contract's, named by `DESCRIPTOR_SCHEMA_ENV`
- * when set (a test, or a checkout pointing at another contract), else the omx-contract package this one
- * depends on, else `DESCRIPTOR_SCHEMA_INSTALLED`.
+ * when set (a test, or a checkout pointing at another contract), else `DESCRIPTOR_SCHEMA_INSTALLED`, else the
+ * omx-contract package this one depends on.
  */
 export const DESCRIPTOR_SCHEMA_ENV = "OMX_CONTRACT_SCHEMA";
 export const DESCRIPTOR_SCHEMA_INSTALLED = "/usr/share/omx-contract/omx-contract.schema.json";

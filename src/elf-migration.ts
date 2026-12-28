@@ -28,24 +28,18 @@ export function migratedRecord(record: QualificationRecord, words: readonly stri
 }
 
 /**
- * Whether `old` is the record `kept` was carried over from: the same measurement (plugin, probe output, binary) but for its files' digests, the same
- * paths, each the same digest in the same scheme or `file/1` in `old` and `elf-load/1` in `kept`, at least one of the second
- * kind. The sync keeps the old rows of a plugin it carried over (nothing is dropped), and prunes every other record of a kept
- * plugin that is not its own.
+ * Whether `old` is the record `kept` was carried over from: the same measurement (its plugin, its binary's layout and the
+ * probe output it judged), with the binary stated `file/1` in `old` and `elf-load/1` in `kept`. The other files say nothing
+ * here: `kept` follows the plugin into another bundle (plugin-qualification#136) and `old` does not. The verdicts say nothing
+ * either: a record carried over is judged again under today's rules. The sync keeps the old rows of a plugin it carried over
+ * (nothing is dropped), and prunes every other record of a kept plugin that is not its own.
+ *
+ * PRE: both records name their binary's files (lists); anything else is refused by a throw.
+ * POST: none: the answer is a truth value.
  */
 export function migratedFrom(old: QualificationRecord, kept: QualificationRecord): boolean {
-  if (old.binary.path !== kept.binary.path || old.binary.files.length !== kept.binary.files.length) return false;
-  let moved = 0;
-  for (let i = 0; i < old.binary.files.length; i++) {
-    const a = old.binary.files[i]!;
-    const b = kept.binary.files[i]!;
-    if (a.path !== b.path) return false;
-    if (a.sha256 === b.sha256 && fileSchemeOf(a) === fileSchemeOf(b)) continue;
-    if (fileSchemeOf(a) === FILE_SCHEME_FILE && fileSchemeOf(b) === FILE_SCHEME_ELF_LOAD) moved++;
-    else return false;
-  }
-  // the same measurement: its plugin, the binary but for its digests, and the probe output it judged (a record carried over is
-  // judged again under today's rules, so its verdicts are not what the old row holds)
-  const rest = (r: QualificationRecord): string => JSON.stringify([r.plugin, { ...r.binary, sha256: "", files: [] }, r.probe.sha256]);
-  return moved > 0 && rest(old) === rest(kept);
+  if (![old, kept].every((r) => Array.isArray(r.binary.files))) throw new TypeError("migratedFrom: two records, each with its binary's files, are given");
+  const binaryIn = (r: QualificationRecord, scheme: string): boolean => r.binary.files.some((f) => f.path === r.binary.path && fileSchemeOf(f) === scheme);
+  const measurement = (r: QualificationRecord): string => JSON.stringify([r.plugin, { ...r.binary, path: "", sha256: "", files: [] }, r.probe.sha256]);
+  return binaryIn(old, FILE_SCHEME_FILE) && binaryIn(kept, FILE_SCHEME_ELF_LOAD) && measurement(old) === measurement(kept);
 }

@@ -27,6 +27,8 @@
  *   synth-sweep.clap       built with -DFIXTURE_SWEEP_COST, the safe one, which burns a large fixed load per sample
  *                          whenever its gain is anything but its default 1.0: costly under the parameter sweep, cheap
  *                          at its defaults.
+ *   synth-moved.clap       built with -DFIXTURE_MOVED, synth-sweep.clap with a default gain of 0.5: at its defaults it
+ *                          costs what the other costs with its gain moved.
  *   synth-attack.clap      built with -DFIXTURE_ATTACK_MS=50, and synth-delay.clap with -DFIXTURE_DELAY_FRAMES=64: see
  *                          voice_sample.
  *   synth-decay.clap       built with -DFIXTURE_DECAY_MS=100, the safe one, whose every voice ends 100 ms after its note
@@ -67,6 +69,12 @@ static void (*volatile fixture_free)(void *) = free;
 #elif defined FIXTURE_DRUM
 #define FIXTURE_ID "org.freemixer.plugin-qualify.fixture.synth-drum"
 #define FIXTURE_NAME "synth answering only some keys"
+#elif defined FIXTURE_MOVED
+#define FIXTURE_ID "org.freemixer.plugin-qualify.fixture.synth-moved"
+#define FIXTURE_NAME "synth costly at its default gain"
+#define FIXTURE_SWEEP_COST
+#define FIXTURE_GAIN_DEFAULT 0.5
+static volatile double fixture_sink;
 #elif defined FIXTURE_SWEEP_COST
 #define FIXTURE_ID "org.freemixer.plugin-qualify.fixture.synth-sweep"
 #define FIXTURE_NAME "synth costly off its default gain"
@@ -86,6 +94,9 @@ static volatile double fixture_sink;
 #else
 #define FIXTURE_ID "org.freemixer.plugin-qualify.fixture.synth"
 #define FIXTURE_NAME "synth"
+#endif
+#ifndef FIXTURE_GAIN_DEFAULT
+#define FIXTURE_GAIN_DEFAULT 1.0
 #endif
 
 #define VOICES 16
@@ -350,7 +361,7 @@ static bool params_info(const clap_plugin_t *p, uint32_t index, clap_param_info_
   info->flags = CLAP_PARAM_IS_AUTOMATABLE;
   strcpy(info->name, "gain");
   info->max_value = 2.0;
-  info->default_value = 1.0;
+  info->default_value = FIXTURE_GAIN_DEFAULT;
   return true;
 }
 static bool params_value(const clap_plugin_t *p, clap_id id, double *value) {
@@ -410,7 +421,7 @@ static const clap_plugin_t *factory_create(const clap_plugin_factory_t *f, const
   if (strcmp(id, descriptor.id)) return NULL;
   struct synth *s = calloc(1, sizeof *s);
   if (!s) return NULL;
-  s->gain = 1.0;
+  s->gain = FIXTURE_GAIN_DEFAULT;
   s->rate = 48000.0;
   for (int v = 0; v < VOICES; v++) s->voice[v].key = -1;
   s->plugin = (clap_plugin_t){

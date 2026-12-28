@@ -13,6 +13,7 @@ import { join } from "node:path";
 import { ensure } from "../dist/contract-check.js";
 import { connectToHost, freeHostPort } from "../dist/host-listen.js";
 import { pinWord } from "../dist/pins-file.js";
+import { ALREADY_REFUSED } from "../dist/qualify-isolated.js";
 
 const [uri, windowMsWord] = process.argv.slice(2);
 const windowMs = Number(windowMsWord);
@@ -103,12 +104,15 @@ async function main() {
     const short = HOST_SHORT.get(answer?.code);
     if (short !== undefined) return { started: false, problem: `${short}: ${verb} answered ${String(answer.code)}` };
     if (answer !== undefined && answer.code >= 0) return undefined;
-    const why = daemonReason();
+    const why = daemonReason() || (answer?.rest ?? "");
     const answered = answer === undefined ? `the host gave no answer to ${verb}` : `${verb} answered ${String(answer.code)}`;
     return { started: true, added: false, problem: why === "" ? answered : `${answered}: ${why}` };
   };
-  const add = async () => refusal("add", await send(`add ${pinWord(uri)} ${String(INSTANCE)}`));
-  const notAdded = await add();
+  const add = () => send(`add ${pinWord(uri)} ${String(INSTANCE)}`);
+  const first = await add();
+  // a plugin refused by an earlier pass is refused here too, by the verdict this step is about to replace: pin_accept
+  // below lifts it for this run, and what the plugin then does is the answer
+  const notAdded = first?.code === ALREADY_REFUSED ? undefined : refusal("add", first);
   if (notAdded !== undefined) return notAdded;
   // a plugin with no verdict is bypassed after its add, held by no worker (plugin-hostd 0.22.1, R-112) until a verdict
   // lands or pin_accept takes it as it is: this step is what gives the verdict, so it accepts the plugin, which then runs
@@ -120,7 +124,7 @@ async function main() {
     // pin_accept adds the plugin again by itself, and a daemon may answer 0 though that add was refused (#315). Accepted
     // now, the plugin is added as any other: this add's answer is the reason, or the plugin runs
     await send(`remove ${String(INSTANCE)}`);
-    const refused = await add();
+    const refused = refusal("add", await add());
     if (refused !== undefined) return refused;
     before = workersOf(await send("worker_list"));
   }

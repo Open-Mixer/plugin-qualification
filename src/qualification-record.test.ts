@@ -3,14 +3,15 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 
 import { OMX_CLAP_HOST_PROFILE, OPENMIXER_CONSOLE_PROFILE } from "./host-profiles.js";
+import { crashReproducer } from "./probe-crash.js";
 import { judgeProbeOutput } from "./probe-judge.js";
 import { readProbeOutput } from "./probe-output.js";
 import { fixtureText } from "./probe-output-fixtures.js";
-import { QUALIFICATION_RECORD_SCHEMA, mergeRunsByRecord, probeCopyFileName, qualificationBaseName, recordFileName, tiersOf, writeQualification } from "./qualification-record.js";
+import { QUALIFICATION_RECORD_SCHEMA, mergeRunsByRecord, probeCopyFileName, qualificationBaseName, recordCrashOf, recordFileName, tiersOf, writeQualification } from "./qualification-record.js";
 
 const scratch = mkdtempSync(join(tmpdir(), "qualification-record-"));
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
@@ -83,6 +84,37 @@ describe("the qualification record and the probe output it judged", () => {
     expect(w.record.verdicts[0]?.reasons).toEqual([{ dimension: "stability", rating: "unsuitable", code: "probe.crashed", params: { step: "rt-safety", signal: "SIGSEGV", rate: 48000, quantum: 128 } }]);
     expect(w.record.probe).toMatchObject({ outcome: "probe.crashed", complete: false, meetsProtocol: false });
     expect(readFileSync(w.probePath, "utf8")).toBe(text);
+  });
+
+  it("carries what verifies a crash: the step, the signal, the cell, the command that replays the run, and the log", () => {
+    const text = fixtureText("plugin-crash");
+    const log = Buffer.from("Segmentation fault\n");
+    const w = writeQualification(join(scratch, "dcrash"), Buffer.from(text), judge(text), [], [log]);
+    expect(w.record.crash).toEqual({
+      step: "rt-safety",
+      signal: "SIGSEGV",
+      rate: 48000,
+      quantum: 128,
+      reproducer: "plugin-hostd-probe run --rates 48000 --quantum 128 --wall-s 240 --out repro.probe.json --log repro.stderr.log lv2:urn:example:zero-path",
+      log: { file: basename(w.stderrPaths[0]!), sha256: createHash("sha256").update(log).digest("hex") },
+    });
+    expect(readFileSync(w.stderrPaths[0]!)).toEqual(log);
+    const ok = fixtureText("success-msi");
+    expect(writeQualification(join(scratch, "dok"), Buffer.from(ok), judge(ok)).record.crash).toBeUndefined();
+  });
+
+  it("replays the run that crashed of a run of several, and quotes what a shell would split", () => {
+    const doc = JSON.parse(fixtureText("plugin-crash"));
+    doc.plugin.id = "urn:example:it's (one)";
+    doc.run.parts = [
+      { id: "a", outcome: "probe.ok", rates: [44100], quantum: 64, elapsedMs: 1 },
+      { id: "b", outcome: "probe.crashed", rates: [96000, 48000], quantum: 256, elapsedMs: 1 },
+    ];
+    const text = JSON.stringify(doc);
+    expect(() => crashReproducer(judge(fixtureText("success-msi")).output)).toThrow(/a run that crashed/);
+    const { reproducer } = recordCrashOf(judge(text).output)!;
+    expect(reproducer).toContain("--rates 96000,48000 --quantum 256 ");
+    expect(reproducer!.endsWith(` 'lv2:urn:example:it'\\''s (one)'`)).toBe(true);
   });
 
   it("says how the child that crashed ended, and how loaded the machine was, so the crash is attributable", () => {

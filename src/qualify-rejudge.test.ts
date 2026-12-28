@@ -85,8 +85,8 @@ describe("--rejudge: a finished isolated step owes nothing", () => {
   const withStep = (step: object) => (r: QualificationRecord): QualificationRecord => ({ ...r, adapter: adapterAdmitted, run: { id: "run-1", steps: [step] } } as unknown as QualificationRecord);
 
   it.each([
-    ["refused as silent, with its notes linked", { step: "isolated", result: "refused", code: "isolated.silent-output", figures: { midiInputsLinked: 1 } }],
-    ["refused as not added", { step: "isolated", result: "refused", code: "isolated.not-added" }],
+    ["isolated and silent as installed", { step: "isolated", result: "isolated", code: "isolated.silent-output", figures: { midiInputsLinked: 1 } }],
+    ["refused as crashed", { step: "isolated", result: "refused", code: "isolated.crashed" }],
     ["isolated", { step: "isolated", result: "isolated" }],
   ])("a step %s is a verdict, not debt", async (_name, step) => {
     const d = device([LV2_RT], { patch: withStep(step) });
@@ -94,8 +94,8 @@ describe("--rejudge: a finished isolated step owes nothing", () => {
     expect(owesOf(d.record(LV2_RT))).toEqual([]);
   });
 
-  it("a step that could not run, or silence before notes were played, is still owed", async () => {
-    for (const step of [{ step: "isolated", result: "not-run", code: "isolated.no-host" }, { step: "isolated", result: "refused", code: "isolated.silent-output" }]) {
+  it("a step that could not run, an older tool's refusal for silence alone, or a refused add the store holds no word of, is still owed", async () => {
+    for (const step of [{ step: "isolated", result: "not-run", code: "isolated.no-host" }, { step: "isolated", result: "refused", code: "isolated.silent-output", figures: { midiInputsLinked: 1 } }, { step: "isolated", result: "refused", code: "isolated.not-added" }]) {
       const d = device([LV2_RT], { patch: withStep(step) });
       await rejudge(d);
       expect(owesOf(d.record(LV2_RT))).toEqual(["isolated-step"]);
@@ -156,6 +156,7 @@ describe("--rejudge: a crash", () => {
     const r = d.record(LV2_CRASHED);
     expect(row(r, "omx-clap-host")).toMatchObject({ rating: "unsuitable", measured: true, qualified: false, deciding: "probe.crashed" });
     expect(row(r, "openmixer-pi-8gb")).toMatchObject({ rating: "unsuitable", measured: true, deciding: "probe.crashed" });
+    expect(r.crash).toBeDefined(); // the store takes no crash verdict without its block
     expect(r.tiers.offeredOn).toEqual([]);
     expect(d.pins()[0]!.verdict).toBe("refused");
     expect(Object.values(d.state().entries)[0]!.plugins[0]).toMatchObject({ outcome: "crashed", code: "probe.crashed" });

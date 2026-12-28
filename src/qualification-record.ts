@@ -11,11 +11,12 @@
  * Not yet in the record: the fingerprint of the descriptor's controls, since the descriptor is
  * written by the scan (stage 5) and plugin-qualify does not read one yet.
  */
+import { crashReproducer, probeCrash, type ProbeCrash } from "./probe-crash.js";
 import type { ResourceHintsCheck } from "./resource-hints-check.js";
 import { sharesAWorker } from "./pin-grouping.js";
 import type { MemoryFootprint } from "./measurement/format.js";
 import { firstInstanceKb, perInstanceKb } from "./memory-budget.js";
-import { mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import type { Adjustment } from "./history-adjust.js";
@@ -419,6 +420,8 @@ export interface QualificationRecord {
   readonly rejudged?: RejudgedBlock;
   /** Present when a memory-only pass merged footprints into the grid. */
   readonly memoryRun?: MemoryRunBlock;
+  /** Present exactly when the run crashed: what lets someone else verify the verdict; the store refuses one without it. */
+  readonly crash?: RecordCrash;
   /** The probe output this record judged. */
   readonly probe: {
     readonly file: string;
@@ -437,6 +440,26 @@ export interface QualificationRecord {
     /** How loaded the machine was when the probe started; absent on a record written before it was taken. */
     readonly load?: { readonly loadavg1: number; readonly cores: number };
   };
+}
+
+/** The crash a record's verdict rests on, the command that replays it and the child's stderr kept beside the record. */
+export interface RecordCrash extends ProbeCrash {
+  /** Absent when nothing recorded a rate to replay at. */
+  readonly reproducer?: string;
+  readonly log?: { readonly file: string; readonly sha256: string };
+}
+
+/**
+ * The crash block of a judged probe output.
+ * PRE: none. POST: `undefined` exactly when the run did not crash; `log` is the one given, absent when none was kept.
+ */
+export function recordCrashOf(output: ProbeOutput, log?: RecordCrash["log"]): RecordCrash | undefined {
+  const crash = probeCrash(output);
+  if (crash === undefined) return undefined;
+  const reproducer = crashReproducer(output);
+  const block: RecordCrash = { ...crash, ...(reproducer === undefined ? {} : { reproducer }), ...(log === undefined ? {} : { log }) };
+  ensure(block.log === log && block.step === crash.step, "recordCrashOf: the crash as the output records it, with the log that was kept");
+  return block;
 }
 
 /** How one step's child ended, when not well. */
@@ -574,8 +597,10 @@ export function buildQualificationRecord(
   copy: { file: string; sha256: string; bytes: number },
   notMeasured: readonly NotMeasured[] = [],
   pkg?: PackageOwner | null,
+  log?: RecordCrash["log"],
 ): QualificationRecord {
   const o = judgment.output;
+  const crash = recordCrashOf(o, log);
   const record: QualificationRecord = {
     schema: QUALIFICATION_RECORD_SCHEMA,
     plugin: { format: o.plugin.format, id: o.plugin.id, ...(o.plugin.name === undefined ? {} : { name: o.plugin.name }) },
@@ -598,6 +623,7 @@ export function buildQualificationRecord(
     measuredAt: o.run.startedAt,
     latencyLineMs: latencyLineMs(),
     rules: judgementRules(),
+    ...(crash === undefined ? {} : { crash }),
     probe: {
       file: copy.file,
       sha256: copy.sha256,
@@ -638,6 +664,8 @@ export interface WrittenQualification {
  * Write the byte copy of the probe output, then the record that names it. The copy goes first, and the
  * record names the SHA-256 of the copy as it is on disk, read back, so a record never names bytes that
  * are not there. A rescan of the same binary and offer replaces both.
+ * PRE: `probeBytes` are the bytes `judgment` was made of; `stderr` is one entry a run, empty when it printed nothing.
+ * POST: the record, the copy and each stderr that was not empty are on disk under `dir`, and the record is the one written.
  */
 export function writeQualification(
   dir: string,
@@ -646,21 +674,25 @@ export function writeQualification(
   notMeasured: readonly NotMeasured[] = [],
   stderr: readonly Uint8Array[] = [],
 ): WrittenQualification {
+  if (probeBytes.length === 0) throw new TypeError("writeQualification: PRE: the bytes the judgment was made of");
   mkdirSync(dir, { recursive: true });
   // the children's own words first, as the probe copy cites them: a crash's reason is kept, not only its size
-  const stderrPaths = stderr
+  const logs = stderr
     .filter((s) => s.length > 0)
     .map((s) => {
-      const path = join(dir, stderrCopyFileName(judgment.output, sha256Hex(s)));
-      writeFileWhole(path, s);
-      return path;
+      const sha256 = sha256Hex(s);
+      const file = stderrCopyFileName(judgment.output, sha256);
+      writeFileWhole(join(dir, file), s);
+      return { file, sha256 };
     });
+  const stderrPaths = logs.map((l) => join(dir, l.file));
   const probePath = join(dir, probeCopyFileName(judgment.output));
   writeFileWhole(probePath, probeBytes);
   const copy = readFileSync(probePath);
-  const record = buildQualificationRecord(judgment, { file: probeCopyFileName(judgment.output), sha256: sha256Hex(copy), bytes: copy.length }, notMeasured, packageOwnerOf(judgment.output.binary.path));
+  const record = buildQualificationRecord(judgment, { file: probeCopyFileName(judgment.output), sha256: sha256Hex(copy), bytes: copy.length }, notMeasured, packageOwnerOf(judgment.output.binary.path), logs.length === 1 ? logs[0] : undefined);
   const recordPath = join(dir, recordFileName(judgment.output));
   writeFileWhole(recordPath, `${JSON.stringify(record, null, 2)}\n`);
+  ensure([recordPath, probePath, ...stderrPaths].every((p) => existsSync(p)), "writeQualification: the record and every file it names are on disk");
   return { recordPath, probePath, record, stderrPaths };
 }
 

@@ -238,6 +238,78 @@ class AudioRole(unittest.TestCase):
         self.assertEqual(self.role(self.FakePort(s.LV2 + "connectionOptional", inp=False)), "main")
 
 
+class SampleRatePorts(unittest.TestCase):
+    """A port with lv2:sampleRate states fractions of the sample rate: the scan writes the values they are at the rate a
+    plugin is measured at, so the console offers a filter 5404 Hz and not 0.11 (#127)."""
+
+    BOUNDS = {
+        "fraction": (0.112575, 0.0001, 0.45),   # swh's butthigh_iir, its cutoff
+        "value": (440.0, 0.000027, 0.5),        # blop's oscillators, their frequency
+        "none": (None, 0.0001, 0.45),
+        "above": (30000.0, 0.0001, 0.45),
+    }
+    AT_RATE = {"fraction": (5403.6, 4.8, 21600.0), "value": (440.0, 1.296, 24000.0), "above": (21600.0, 4.8, 21600.0)}
+
+    class FakePort:
+        def __init__(self, bounds, *props):
+            self.bounds, self.props = bounds, set(props)
+
+        def get_range(self):
+            return self.bounds
+
+        def get_name(self):
+            return "Cutoff"
+
+        def get_symbol(self):
+            return "cutoff"
+
+    @staticmethod
+    def scanner():
+        """A scanner with no world: the methods of a port's range are the real ones, the words round them stubs."""
+        sc = s.Scanner.__new__(s.Scanner)
+        sc.has = lambda port, uri: uri in port.props
+        sc.scale_points = lambda port: []
+        sc.unit_symbol = lambda port: None
+        sc.descriptor_unit = lambda port: "unknown"
+        sc.port_group = lambda port: None
+        sc.designation_meaning = lambda port: "unknown"
+        return sc
+
+    def assertRange(self, got, want):
+        for g, w in zip(got, want, strict=True):
+            self.assertAlmostEqual(g, w, places=6)
+
+    def test_the_catalog_row_holds_values_not_fractions(self):
+        for form, want in self.AT_RATE.items():
+            row = self.scanner().control_param(self.FakePort(self.BOUNDS[form], s.LV2 + "sampleRate"))
+            self.assertRange((row["default"], row["min"], row["max"]), want)
+
+    def test_the_descriptor_holds_the_same_values(self):
+        for form, want in self.AT_RATE.items():
+            travel = self.scanner().descriptor_control(self.FakePort(self.BOUNDS[form], s.LV2 + "sampleRate"), "lv2:u")["travel"]
+            self.assertRange((travel["default"], travel["min"], travel["max"]), want)
+
+    def test_a_port_without_the_property_is_written_as_it_is_stated(self):
+        for bounds in self.BOUNDS.values():
+            port = self.FakePort(bounds)
+            row = self.scanner().control_param(port)
+            self.assertEqual((row["min"], row["max"]), bounds[1:])
+            if bounds[0] is not None:
+                self.assertEqual(row["default"], bounds[0])
+                self.assertEqual(self.scanner().descriptor_control(port, "lv2:u")["travel"]["default"], bounds[0])
+
+    def test_a_control_with_no_default_starts_at_0_held_inside_its_range(self):
+        for bounds, start in (((None, -24.0, 24.0), 0.0), ((None, 20.0, 20000.0), 20.0), ((None, -60.0, -3.0), -3.0),
+                              ((None, None, -3.0), -3.0), ((None, None, None), 0.0)):
+            self.assertEqual(self.scanner().control_param(self.FakePort(bounds))["default"], start, bounds)
+            travel = self.scanner().descriptor_control(self.FakePort(bounds), "lv2:u")["travel"]
+            self.assertNotIn("default", travel)
+
+    def test_the_rate_is_the_one_a_plugin_is_measured_at(self):
+        port = self.FakePort((None, None, 0.5), s.LV2 + "sampleRate")
+        self.assertEqual(self.scanner().port_range(port), (None, None, 0.5 * s.MEASURE_BASE_RATE))
+
+
 class ExitStatus(unittest.TestCase):
     """One refused plugin never hides the others: the run exits 0 while anything was described (plugin-qualification#284)."""
 

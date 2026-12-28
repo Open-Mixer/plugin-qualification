@@ -431,7 +431,7 @@ net.createServer((c) => c.on("data", (d) => {
     it("a note goes in between the add and the remove, every output port is read, and the figure comes back", () => {
       const { run, sent } = admit({ STAND_CLASS: "instrument" });
       const keys = Array.from({ length: 30 }, (_, k) => `note_on 0 0 ${String(36 + k)} 100`);
-      expect(sent).toEqual(["add urn:x 0", "audio_ports 0", ...keys, "remove 0"]);
+      expect(sent).toEqual(["add lv2:urn:x 0", "audio_ports 0", ...keys, "remove 0"]);
       expect(readFileSync(`${log}.ports`, "utf8").trim().split("\n")).toEqual(["effect_0:out_1", "effect_0:out_2", "effect_0:aux_out_1_1", "effect_0:aux_out_1_2"]);
       expect(run).toEqual({ installed: true, steps: [{ cmd: "add", resp: 0 }, { cmd: "remove", resp: 0 }], sound: { notes: 30, peak: 0.2 } });
     });
@@ -454,7 +454,7 @@ net.createServer((c) => c.on("data", (d) => {
 
     it("a sampler is given a sample through the path it declares before the notes, and sounds on it", () => {
       const { run, sent } = admit({ STAND_CLASS: "instrument", STAND_PEAK: "0", LV2_PATH: lv2 });
-      expect(sent[0]).toBe("add urn:x 0");
+      expect(sent[0]).toBe("add lv2:urn:x 0");
       expect(sent[1]).toBe("audio_ports 0");
       expect(sent[2]).toMatch(/^patch_set 0 urn:x#sample ".*plugin-qualify-content\.wav"$/);
       expect(sent[3]).toBe("note_on 0 0 36 100");
@@ -489,7 +489,7 @@ net.createServer((c) => c.on("data", (d) => {
 
     it("a plugin of no instrument class is not played", () => {
       const { run, sent } = admit({ STAND_CLASS: "effect" });
-      expect(sent).toEqual(["add urn:x 0", "remove 0"]);
+      expect(sent).toEqual(["add lv2:urn:x 0", "remove 0"]);
       expect(run.sound).toBeUndefined();
     });
   });

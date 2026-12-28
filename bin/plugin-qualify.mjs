@@ -321,6 +321,7 @@ const pass = qualifyTargets(plugins, {
   cellsPerPluginBudget: parsed.args.cellsPerPluginBudget,
   ...(parsed.args.blocks === undefined ? {} : { blocks: parsed.args.blocks }),
   ...(memory === undefined ? {} : { memory }),
+  quietMachine: parsed.args.quietMachine,
   profiles: profiles.profiles,
 });
 for (const f of pass.failures) process.stderr.write(`plugin-qualify: ${f.uri}: ${f.problem}\n`);

@@ -80,6 +80,13 @@ describe("plugin-qualify-sync --queue (#204)", () => {
     expect(fake.calls.filter((c) => c.startsWith("write "))).toEqual([]);
   });
 
+  it("settings that name no state file are refused before anything is read", () => {
+    const m = machine("no-state");
+    const fake = fakeStore({ base: base(m) });
+    expect(() => queueOf({ settings: { ...m.settings, stateFile: "" } }, fake)).toThrow(TypeError);
+    expect(fake.calls).toEqual([]);
+  });
+
   it("a cell this machine runs that no record holds queues every plugin, the recorded one as cell-unmeasured", () => {
     const m = machine("new-cell", ["--grid", "48000/128,192000/64"]);
     const fake = fakeStore({ base: base(m) });

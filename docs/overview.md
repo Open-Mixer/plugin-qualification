@@ -231,7 +231,10 @@ audio thread's calls decide: a call another thread makes while `process()` runs 
 no run fixes) is counted apart, `otherThreads` in `rtSafety`, a figure and never the verdict. A clean plugin that
 started threads of its own (`ownThreads`, from `/proc/self/task` before it is created and after it runs, less the
 host's pool helpers) is **conditional** under `hosting.rt-safety.own-threads`: groupable, so it shares a worker,
-never runs alone and is offered on its tier; only an RT-unsafe reason isolates. An instrument is
+never runs alone and is offered on its tier; only an RT-unsafe reason isolates. A plugin isolated for RT-unsafe
+reasons alone (`QUALIFICATION_OWN_CHAIN_CONDITIONAL_CODES` of the domain) may share a worker with the members of its own
+chain, never with another chain; a plugin that did not end its check runs alone, and one that crashed is
+refused, whatever its run alone gave. An instrument is
 quiet until it is played, so a plugin with a note input is also played, at every rate and under a
 count of its own: a chord, the pitch bent and a controller moved, pressure, the chord let go, a
 burst of 32 note ons in one block and their offs, all notes off, in the dialect its note input
@@ -289,7 +292,7 @@ differently give two different cost reasons. Only a measurement of the old forma
 rate, is read per rate. A run that did not end `probe.ok` is `unknown`, with the run's outcome code as the reason.
 
 An instrument costs nothing until a voice plays, so its cost is taken with notes held down, at velocity 127,
-spread across the keyboard, while every parameter is swept: as many notes as the voice capacity the plugin
+spread across the keyboard, every parameter at its default: as many notes as the voice capacity the plugin
 declares (CLAP `voice-info`, basis `declared`), or, when it declares none, the count `--probe-notes` gives
 (basis `probe`; LV2 declares none). Each rate's figure says how many notes it held and why (`voices: { held,
 basis, capacity }`). An instrument with no count to hold is not timed (`voices-unknown`).
@@ -453,6 +456,11 @@ tools/scan.py --descriptor-dir ./descriptors urn:my:plugin           # one plugi
 native/build/clap-qualify --json ./my-fx.clap | tools/descriptors.py clap --descriptor-dir ./descriptors
 ```
 
+A control with `lv2:sampleRate` states its bounds as fractions of the sample rate. The catalog and the descriptor hold
+the values they are at 48000 Hz, the rate a plugin is measured at: a filter from 4.8 to 21600 Hz, never from 0.0001 to
+0.45. Its default is read as the host reads it: a fraction where it lies inside the stated bounds, the value itself where
+it lies outside them. A control with no default starts at 0, held inside its range.
+
 `scan.py --no-descriptors` writes the catalog only. A descriptor the schema refuses is not written and is
 reported as `contract.file.invalid`, omx-contract's code; a plugin whose binary cannot be read is
 `qualify.descriptor.binary-unhashed`; a directory that cannot be written is `qualify.descriptor.dir-unwritable`;
@@ -461,8 +469,8 @@ plugins name both output meters `out_2_vu_ctl`) is `qualify.descriptor.duplicate
 arg: no port can be addressed by it, so the plugin is not described, and it is not repaired either. Its catalog
 row stays, carrying `refused`: the code, its args and the sentence. The codes' English sentences and their args are
 in `schema/codes.json`, each other language's in `catalogs/<lang>.json`. Any of them makes the run exit `2`, and
-the other plugins are still written. The schema is the omx-contract package plugin-qualify depends on, else
-`/usr/share/omx-contract/omx-contract.schema.json`; `OMX_CONTRACT_SCHEMA` names another one, for a test. The
+the other plugins are still written. The schema is the installed `/usr/share/omx-contract/omx-contract.schema.json`, else
+the omx-contract package plugin-qualify depends on; `OMX_CONTRACT_SCHEMA` names another one, for a test. The
 writer needs Python's `jsonschema` (`python3-jsonschema`).
 
 ## Comparing hosts: mod-host, jalv and ours
@@ -770,8 +778,13 @@ settings file makes them agree exactly, since the file is over the environment. 
 Every run starts by bringing each pin's files up to the ones `plugin-hostd --pin-files` names, measuring nothing: a pin
 written before 0.17.3 lacks the preset files an LV2's manifest names, which plugin-hostd 0.15.0 also checks, and its add
 answers -509 until then. The new list replaces the old one when no file both lists hold changed its hash and it still
-holds the plugin's binary, so the verdict stands; a changed file is measured again by the run. `--refresh-pins` does only that, in the state, measuring
-nothing (plugin-qualification#239).
+holds the plugin's binary, so the verdict stands; a changed file is measured again by the run. The plugin's record in the
+store takes the same list, since plugin-hostd finds a record by the exact files it loads. `--refresh-pins` does only that,
+in the state and the store, measuring nothing (plugin-qualification#239).
+
+An LV2 plugin that hosts now load from another bundle with the same binary (a bundle written beside the installed one that
+states its TTL again) keeps its verdict: its pin and its record take the new bundle's files in the run that sees it, and the
+installed bundle's again in the run that sees the other one gone (plugin-qualification#136).
 
 The path unit names the standard folders (`/usr/lib/lv2`, `/usr/lib64/lv2`, `/usr/local/lib/lv2`,
 `/usr/lib/clap`, `/usr/lib64/clap`). The other folders plugin-hostd searches (`plugin-hostd --search-path -c
@@ -972,6 +985,14 @@ store holds no record at all. The summary counts the plugins taken from the stor
 measured and skipped. A later run treats a taken plugin like one it measured: skipped while its files are unchanged,
 measured when they change. `--force` measures everything and takes no stored record; `--no-distributed` keeps the store's
 records out of a run.
+
+A plugin with a record of this machine's own, measured here or taken from an earlier set, is compared once a run with the
+shipped record of the same key at the cell the machine runs. When both name the same files and the shipped one was measured
+later, it is taken in the place of the machine's, and nothing is measured: `stored: <uri>: taken again (<set>), measured
+later than this machine's record`. The summary counts it in `distributed N` and in `taken again N`, and `--queue` names it
+without queueing it. The machine's own record stands when it is the later one or of the same date. A later shipped record
+that does not apply here (its steps are not the ones asked for today, or it lacks a cell of this machine) changes nothing,
+and one line at the end of the run names it. So an upgraded records package reaches the plugins a machine already knows.
 
 A record set is per machine class, rate and quantum. The packages that install a run's sets are built by
 `plugin-qualify-records-package`, from the run's root (each `b<rate>-<quantum>/qualification` under it is one cell) or

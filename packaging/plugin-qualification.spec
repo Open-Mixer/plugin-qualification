@@ -3,7 +3,7 @@
 # the commands and their directories keep the tool's name
 %global tool plugin-qualify
 Name: plugin-qualification
-Version:        0.27.1
+Version:        0.28.0
 Release: %{?omx_build}%{!?omx_build:1}%{?dist}
 License: GPL-3.0-or-later
 Summary: Find out whether an audio plugin is safe to run in a live mixing console
@@ -332,6 +332,25 @@ the English source sentence.
 # END langpacks
 
 %changelog
+* Mon Dec 28 2026 Pau Aliagas <linuxnow@gmail.com> - 0.28.0-1
+- A plugin that was refused can be measured again: the trial measures cost
+  with the controls at rest and runs a daemon of its own, which does not
+  repeat the refusal.
+- A plugin rated unsuitable stays refused when one run of it alone went well.
+  A plugin that hangs is refused unless it is heard running alone.
+- A crash is recorded with the run that shows it, so the store takes the
+  record.
+- A plugin whose uri begins with lv2:// is measured by its whole uri.
+- Descriptors are held to the schema of the installed omx-contract. One that
+  is not written is counted in the summary and written by the next run,
+  without measuring the plugin again.
+- A shipped record measured later than the machine's own is taken, and an
+  older one no longer hides it. A record names the files its plugin is loaded
+  from.
+- A scan writes a control's range and default as values where the plugin
+  states them as a share of the sample rate, and says whether the machine was
+  quiet.
+
 * Thu Dec 24 2026 Pau Aliagas <linuxnow@gmail.com> - 0.27.1-1
 - A plugin whose file changed keeps its old qualification record until the new
   file has a measured one in the store. Before, a file that could not be

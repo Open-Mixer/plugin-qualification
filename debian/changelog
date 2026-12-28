@@ -1,3 +1,25 @@
+plugin-qualification (0.28.0) unstable; urgency=medium
+
+  * A plugin that was refused can be measured again: the trial measures cost
+    with the controls at rest and runs a daemon of its own, which does not
+    repeat the refusal.
+  * A plugin rated unsuitable stays refused when one run of it alone went
+    well. A plugin that hangs is refused unless it is heard running alone.
+  * A crash is recorded with the run that shows it, so the store takes the
+    record.
+  * A plugin whose uri begins with lv2:// is measured by its whole uri.
+  * Descriptors are held to the schema of the installed omx-contract. One
+    that is not written is counted in the summary and written by the next
+    run, without measuring the plugin again.
+  * A shipped record measured later than the machine's own is taken, and an
+    older one no longer hides it. A record names the files its plugin is
+    loaded from.
+  * A scan writes a control's range and default as values where the plugin
+    states them as a share of the sample rate, and says whether the machine
+    was quiet.
+
+ -- Pau Aliagas <linuxnow@gmail.com>  Mon, 28 Dec 2026 03:50:00 +0100
+
 plugin-qualification (0.27.1) unstable; urgency=medium
 
   * A plugin whose file changed keeps its old qualification record until the

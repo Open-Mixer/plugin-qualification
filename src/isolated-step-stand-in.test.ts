@@ -29,11 +29,15 @@ const seen = (process.env.LV2_PATH || "").split(":").includes(process.env.STAND_
 // STAND_AGAIN: pin_accept answers 0 and no worker holds the plugin, as plugin-hostd does when the add it makes itself is
 // refused; the next add is answered with this code
 const again = process.env.STAND_AGAIN;
+// STAND_REFUSED: the store's verdict on the plugin is refused, so add is answered -516 until pin_accept lifts it
+let refused = process.env.STAND_REFUSED !== undefined;
 let adds = 0;
 const held = () => again === undefined || (adds > 1 && Number(again) >= 0);
 net.createServer((c) => c.on("data", (d) => {
   const [cmd, uri] = d.toString().replace(/\\0$/, "").split(" ");
+  if (cmd === "pin_accept") refused = false;
   if (cmd === "add") {
+    if (refused) return c.write("resp -516\\0");
     adds++;
     if (again !== undefined && adds > 1) return c.write("resp " + again + "\\0");
     process.stderr.write("plugin-hostd: " + uri + ": no pin\\n");
@@ -70,6 +74,12 @@ describe("the isolated step under a stand-in plugin-hostd", () => {
   it("a refused add carries the daemon's reason, not its number alone", () => {
     const step = judgeIsolatedRun(runner(URI, CELL, sync(["/usr/lib/lv2"])));
     expect(step).toMatchObject({ result: ISOLATED_RESULT.refused, code: ISOLATED_CODE.notAdded, detail: `add answered -509: ${REASON}` });
+  });
+
+  // plugin-hostd#193: the store's refusal answered the step that was to replace it, so no refusal could be measured away
+  it("a plugin an earlier pass refused is run, and what it does is the answer", () => {
+    const step = judgeIsolatedRun(runner(URI, CELL, sync([BUNDLES], { STAND_REFUSED: "1" })));
+    expect(step.result).toBe(ISOLATED_RESULT.isolated);
   });
 
   // plugin-qualification#315: pin_accept answered 0, and the add plugin-hostd made for it had been refused unsaid

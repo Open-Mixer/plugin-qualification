@@ -39,6 +39,7 @@ const SYNTH_DRUM = "urn:plugin-qualify:fixture:lv2-synth-drum";
 const SYNTH_INPUT = "urn:plugin-qualify:fixture:lv2-synth-input";
 const SYNTH_THRU = "urn:plugin-qualify:fixture:lv2-synth-thru";
 const SYNTH_SWEEP = "urn:plugin-qualify:fixture:lv2-synth-sweep";
+const SYNTH_MOVED = "urn:plugin-qualify:fixture:lv2-synth-moved";
 const BUILT = [
   MEASURE,
   INTERPOSER,
@@ -52,6 +53,7 @@ const BUILT = [
   join(LV2_FIXTURES, "synth-input.lv2", "synth.so"),
   join(LV2_FIXTURES, "synth-thru.lv2", "synth.so"),
   join(LV2_FIXTURES, "synth-sweep.lv2", "synth.so"),
+  join(LV2_FIXTURES, "synth-moved.lv2", "synth.so"),
 ].every((p) => existsSync(p));
 
 const scratch = mkdtempSync(join(tmpdir(), "lv2-latency-cost-"));
@@ -203,16 +205,15 @@ describe("lv2-measure, live: the cost", () => {
     expect(at["unmeasuredReason"]).toBe("silent-output");
   });
 
-  live("the curve is timed with every parameter at its default: a cost only a sweep causes stays out of it", () => {
-    // the fixture burns a large load whenever its gain is moved off its default (1.0); at the default it costs what the plain
-    // synth does. The main cost keeps the sweep (its own cell); the curve is what a played instrument costs
-    const swept = measure(SYNTH_SWEEP, 48000, { OMX_PROBE_NOTES: "16", OMX_PROBE_NOTES_CURVE: "16" })["cost"].perRate["48000"];
-    const plain = measure(SYNTH, 48000, { OMX_PROBE_NOTES: "16", OMX_PROBE_NOTES_CURVE: "16" })["cost"].perRate["48000"];
+  live("the cost and the curve are timed with every control still: a cost only a moved control causes stays out of both", () => {
+    // the fixture burns a large load whenever its gain is off 1.0, its default. A plugin that rebuilds its state when a control
+    // moves is not judged by that rebuild (plugin-hostd#193). The yardstick is the same load at rest (synth-moved, whose default
+    // is off 1.0), some 25 times the still cost: two still runs of one plugin already differ twofold with the core's clock
+    const [swept, moved] = [SYNTH_SWEEP, SYNTH_MOVED].map((uri) => measure(uri, 48000, { OMX_PROBE_NOTES: "16", OMX_PROBE_NOTES_CURVE: "16" })["cost"].perRate["48000"]);
     const curve16 = (swept["voiceCurve"] as { nsPerSampleMedian: number }[])[0]!.nsPerSampleMedian;
-    const plain16 = (plain["voiceCurve"] as { nsPerSampleMedian: number }[])[0]!.nsPerSampleMedian;
-    timing("the LV2 curve is timed with every parameter at its default", () => {
-      expect(swept.nsPerSampleMedian).toBeGreaterThan(plain.nsPerSampleMedian * 5);
-      expect(curve16).toBeLessThan(plain16 * 2);
+    timing("the LV2 cost is timed with every control still", () => {
+      expect(swept.nsPerSampleMedian).toBeLessThan(moved.nsPerSampleMedian / 5);
+      expect(curve16).toBeLessThan(moved.nsPerSampleMedian / 5);
     });
   });
 

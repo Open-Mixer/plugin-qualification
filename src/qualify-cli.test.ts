@@ -51,6 +51,14 @@ describe("parseQualifyArgs — the named-plugin path is first-class", () => {
     expect(a.args.format).toBe("text");
   });
 
+  it("a machine is quiet only when --quiet-machine says so", () => {
+    const quiet = (argv: readonly string[]) => {
+      const a = parseQualifyArgs(argv);
+      return a.ok ? a.args.quietMachine : a.error;
+    };
+    expect([quiet([ZERO_PATH_URI]), quiet(["--quiet-machine", ZERO_PATH_URI])]).toEqual([false, true]);
+  });
+
   it("the grid is the full one by default; --grid full, named cells, --grid-hosts, a cell budget, --blocks and --memory-limit (#193)", () => {
     const d = parseQualifyArgs([ZERO_PATH_URI]);
     expect(d.ok && [d.args.grid, d.args.cellsPerPluginBudget, d.args.blocks, d.args.memoryLimit]).toEqual([{ kind: "full" }, 0, undefined, undefined]);

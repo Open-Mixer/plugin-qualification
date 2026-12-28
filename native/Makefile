@@ -8,12 +8,12 @@
 #                            build/fixtures/{rt-safe,rt-unsafe,controls,params-2048,params-2049,info-fails,leaky-delay,undeclared-delay}.clap,
 #                            build/fixtures/{state,state-drops-param,state-rate-loss,state-noise}.clap, build/fixtures-faulty/state-crash.clap (the state check's),
 #                            build/fixtures-faulty/{crashes-at-load,hangs}.clap, apart: a scan of build/fixtures never meets them,
-#                            build/fixtures/{synth,synth-alloc,synth-midi,synth-voices,synth-no-voices,synth-input,synth-strict,synth-attack,synth-delay,synth-sweep}.clap,
+#                            build/fixtures/{synth,synth-alloc,synth-midi,synth-voices,synth-no-voices,synth-input,synth-strict,synth-attack,synth-delay,synth-sweep,synth-moved}.clap,
 #                            build/fixtures/{pool-synth,pool-synth-slow,pool-synth-quiet,pool-synth-helper,pool-synth-serial}.clap (the pool step's),
 #                            build/fixtures/{requires-voice-info,requires-timer,requires-thread-pool}.clap,
 #                            build/fixtures/fail-alloc.so, build/fixtures-faulty/hogs-memory.clap (apart, as the faulty ones),
 #                            build/fixtures-faulty/synth-voice-memory.clap (apart, its memory fails any budget),
-#                            build/fixtures/lv2/{rt-safe,rt-unsafe,host-faithfulness,synth,synth-alloc,synth-attack,synth-delay,synth-late,synth-decay,synth-crash,synth-input,synth-thru,synth-sweep,latency,activate-reads,needs-display,abi-breaker,eq10q,state}.lv2,
+#                            build/fixtures/lv2/{rt-safe,rt-unsafe,host-faithfulness,synth,synth-alloc,synth-attack,synth-delay,synth-late,synth-decay,synth-crash,synth-input,synth-thru,synth-sweep,synth-moved,latency,activate-reads,needs-display,abi-breaker,eq10q,state}.lv2,
 #                            build/fixtures-faulty/lv2/{leaks,large-activate,keeps-memory}.lv2 (apart, as the faulty ones)
 #   build/lv2_measure_options_test    the measurer's feature options oracle
 #   build/lv2_measure_path_test       the oracle of the LV2 search path made absolute before lilv reads it
@@ -110,7 +110,7 @@ all: $(BUILD)/clap-qualify $(BUILD)/pin_digest $(BUILD)/lv2_measure $(BUILD)/lv2
 	$(BUILD)/fixtures-faulty/crashes-at-load.clap $(BUILD)/fixtures-faulty/hangs.clap $(BUILD)/fixtures-faulty/rate-pinned.clap $(BUILD)/fixtures/reactivation-trace.clap \
 	$(BUILD)/fixtures/synth.clap $(BUILD)/fixtures/synth-alloc.clap $(BUILD)/fixtures/synth-midi.clap \
 	$(BUILD)/fixtures/synth-voices.clap $(BUILD)/fixtures/synth-no-voices.clap $(BUILD)/fixtures/synth-input.clap \
-	$(BUILD)/fixtures/synth-strict.clap $(BUILD)/fixtures/synth-drum.clap $(BUILD)/fixtures/synth-attack.clap $(BUILD)/fixtures/synth-decay.clap $(BUILD)/fixtures/synth-delay.clap $(BUILD)/fixtures/synth-sweep.clap \
+	$(BUILD)/fixtures/synth-strict.clap $(BUILD)/fixtures/synth-drum.clap $(BUILD)/fixtures/synth-attack.clap $(BUILD)/fixtures/synth-decay.clap $(BUILD)/fixtures/synth-delay.clap $(BUILD)/fixtures/synth-sweep.clap $(BUILD)/fixtures/synth-moved.clap \
 	$(BUILD)/fixtures/pool-synth.clap $(BUILD)/fixtures/pool-synth-slow.clap $(BUILD)/fixtures/pool-synth-quiet.clap $(BUILD)/fixtures/pool-synth-serial.clap $(BUILD)/fixtures/pool-synth-helper.clap \
 	$(BUILD)/fixtures/requires-voice-info.clap $(BUILD)/fixtures/requires-timer.clap $(BUILD)/fixtures/requires-thread-pool.clap \
 	$(BUILD)/fixtures/fail-alloc.so $(BUILD)/fixtures-faulty/hogs-memory.clap \
@@ -118,7 +118,7 @@ all: $(BUILD)/clap-qualify $(BUILD)/pin_digest $(BUILD)/lv2_measure $(BUILD)/lv2
 	$(BUILD)/fixtures/lv2/host-faithfulness.lv2/host-faithfulness.so \
 	$(BUILD)/fixtures/lv2/state.lv2/state.so \
 	$(BUILD)/fixtures/lv2/synth.lv2/synth.so $(BUILD)/fixtures/lv2/synth-alloc.lv2/synth.so $(BUILD)/fixtures/lv2/synth-drum.lv2/synth.so \
-	$(BUILD)/fixtures/lv2/synth-attack.lv2/synth.so $(BUILD)/fixtures/lv2/synth-delay.lv2/synth.so $(BUILD)/fixtures/lv2/synth-late.lv2/synth.so $(BUILD)/fixtures/lv2/synth-decay.lv2/synth.so $(BUILD)/fixtures/lv2/synth-crash.lv2/synth.so $(BUILD)/fixtures/lv2/synth-input.lv2/synth.so $(BUILD)/fixtures/lv2/synth-thru.lv2/synth.so $(BUILD)/fixtures/lv2/synth-sweep.lv2/synth.so \
+	$(BUILD)/fixtures/lv2/synth-attack.lv2/synth.so $(BUILD)/fixtures/lv2/synth-delay.lv2/synth.so $(BUILD)/fixtures/lv2/synth-late.lv2/synth.so $(BUILD)/fixtures/lv2/synth-decay.lv2/synth.so $(BUILD)/fixtures/lv2/synth-crash.lv2/synth.so $(BUILD)/fixtures/lv2/synth-input.lv2/synth.so $(BUILD)/fixtures/lv2/synth-thru.lv2/synth.so $(BUILD)/fixtures/lv2/synth-sweep.lv2/synth.so $(BUILD)/fixtures/lv2/synth-moved.lv2/synth.so \
 	$(BUILD)/fixtures/lv2/latency.lv2/latency.so $(BUILD)/fixtures/lv2/spaced.lv2/manifest.ttl \
 	$(BUILD)/fixtures/lv2/eq10q.lv2/eq10q.so \
 	$(BUILD)/fixtures-faulty/synth-voice-memory.clap \
@@ -240,6 +240,9 @@ $(BUILD)/fixtures/synth-drum.clap: fixtures/synth.c | $(BUILD)/fixtures
 # an instrument costly whenever its gain leaves its default 1.0: the curve times it at its defaults
 $(BUILD)/fixtures/synth-sweep.clap: fixtures/synth.c | $(BUILD)/fixtures
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(CLAP_CFLAGS) -DFIXTURE_SWEEP_COST -shared -fPIC -fvisibility=hidden $(LDFLAGS) -o $@ $< -lm
+# the same with a default gain of 0.5: at its defaults it costs what synth-sweep costs with its gain moved, on the same machine
+$(BUILD)/fixtures/synth-moved.clap: fixtures/synth.c | $(BUILD)/fixtures
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(CLAP_CFLAGS) -DFIXTURE_MOVED -shared -fPIC -fvisibility=hidden $(LDFLAGS) -o $@ $< -lm
 # an instrument's latency, known: a 50 ms linear attack and no delay, and a real 64-frame processing delay (note-onset.h)
 $(BUILD)/fixtures/synth-attack.clap: fixtures/synth.c | $(BUILD)/fixtures
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(CLAP_CFLAGS) -DFIXTURE_ATTACK_MS=50 -shared -fPIC -fvisibility=hidden $(LDFLAGS) -o $@ $< -lm
@@ -411,6 +414,13 @@ $(BUILD)/fixtures/lv2/synth-sweep.lv2/synth.so: fixtures/lv2-synth.c fixtures/sy
 	sed 's/fixture:lv2-synth>/fixture:lv2-synth-sweep>/' fixtures/synth.lv2/manifest.ttl > $(@D)/manifest.ttl
 	sed 's/fixture:lv2-synth>/fixture:lv2-synth-sweep>/' fixtures/synth.lv2/synth.ttl > $(@D)/synth.ttl
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LV2_CFLAGS) -DFIXTURE_SWEEP_COST -shared -fPIC -fvisibility=hidden $(LDFLAGS) -o $@ $< -lm
+
+# the same with a default gain of 0.5: at its defaults it costs what synth-sweep costs with its gain moved, on the same machine
+$(BUILD)/fixtures/lv2/synth-moved.lv2/synth.so: fixtures/lv2-synth.c fixtures/synth.lv2/manifest.ttl fixtures/synth.lv2/synth.ttl
+	mkdir -p $(@D)
+	sed 's/fixture:lv2-synth>/fixture:lv2-synth-moved>/' fixtures/synth.lv2/manifest.ttl > $(@D)/manifest.ttl
+	sed 's/fixture:lv2-synth>/fixture:lv2-synth-moved>/; s/lv2:default 1.0/lv2:default 0.5/' fixtures/synth.lv2/synth.ttl > $(@D)/synth.ttl
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LV2_CFLAGS) -DFIXTURE_MOVED -shared -fPIC -fvisibility=hidden $(LDFLAGS) -o $@ $< -lm
 
 # the instrument that dies (SIGSEGV) when one block strikes more than 32 notes (the note sweep's burst is 32): only a voice-curve count past 32 does
 $(BUILD)/fixtures/lv2/synth-crash.lv2/synth.so: fixtures/lv2-synth.c fixtures/synth.lv2/manifest.ttl fixtures/synth.lv2/synth.ttl

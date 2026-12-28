@@ -14,16 +14,21 @@ import { afterAll, describe, expect, it } from "vitest";
 
 import type { QualificationRecord } from "./qualification-record.js";
 import {
+  ALREADY_REFUSED,
   ISOLATED_CODE,
   ISOLATED_RESULT,
   RUN_STEP,
   baseSteps,
   completeIsolated,
+  isolatedDecided,
+  isolatedFinished,
+  isolatedStepOf,
   judgeIsolatedRun,
   missingSteps,
   owesIsolated,
   pinAfterStep,
   pinFromRecord,
+  ratedUnsuitable,
   provenAlone,
   spawnedIsolatedRunner,
   stepsCalledFor,
@@ -77,7 +82,6 @@ describe("the decision table", () => {
     ["no worker", { ...WELL, workers: 0 }, ISOLATED_CODE.noWorker],
     ["a second worker", { ...WELL, workers: 2 }, ISOLATED_CODE.notAlone],
     ["sharing its worker", { ...WELL, instancesInWorker: 2 }, ISOLATED_CODE.notAlone],
-    ["silent output", { ...WELL, silent: true }, ISOLATED_CODE.silent],
     ["non-finite output", { ...WELL, finite: false }, ISOLATED_CODE.nonFinite],
     ["output nobody read", { started: true, added: true, alive: true, workers: 1, instancesInWorker: 1 }, ISOLATED_CODE.nonFinite],
   ] as const)("%s is refused, with the reason", (_name, facts, code) => {
@@ -86,7 +90,8 @@ describe("the decision table", () => {
     expect(step.code).toBe(code);
   });
 
-  it("silent says whether a note was linked", () => {
+  it("silent as installed is no fault: isolated, and it says so and whether a note was linked", () => {
+    expect(judgeIsolatedRun({ ...WELL, silent: true })).toMatchObject({ result: ISOLATED_RESULT.isolated, code: ISOLATED_CODE.silent });
     expect(judgeIsolatedRun({ ...WELL, silent: true }).detail).toBe("notes held on 1 MIDI input and a sine at its audio inputs");
     expect(judgeIsolatedRun({ ...WELL, silent: true, midiInputsLinked: 0 }).detail).toBe("no note input to link: a sine played at its audio inputs");
   });
@@ -98,9 +103,9 @@ describe("the decision table", () => {
   });
 
   it("the pin's word follows the step, and a step not run leaves no word", () => {
-    expect(pinAfterStep({ uri: "u", integrity: {} }, judgeIsolatedRun(WELL))?.verdict).toBe("isolated");
-    expect(pinAfterStep(pin, judgeIsolatedRun({ ...WELL, silent: true }))?.verdict).toBe("refused");
-    expect(pinAfterStep(pin, judgeIsolatedRun({ started: false }))).toEqual({ uri: "urn:p", integrity: {} });
+    expect(pinAfterStep({ uri: "u", integrity: {} }, judgeIsolatedRun(WELL), false)?.verdict).toBe("isolated");
+    expect(pinAfterStep(pin, judgeIsolatedRun({ ...WELL, finite: false }), false)?.verdict).toBe("refused");
+    expect(pinAfterStep(pin, judgeIsolatedRun({ started: false }), false)).toEqual({ uri: "urn:p", integrity: {} });
   });
 });
 
@@ -138,7 +143,7 @@ describe("the steps a record's outcome calls for", () => {
     expect(provenAlone(record())).toBe(false);
     const after = (facts: IsolatedRunFacts) => record({ run: { id: "r", steps: [...baseSteps(record()), judgeIsolatedRun(facts)] } });
     expect(provenAlone(after(WELL))).toBe(true);
-    expect(provenAlone(after({ ...WELL, silent: true }))).toBe(false);
+    expect(provenAlone(after({ ...WELL, finite: false }))).toBe(false);
     expect(provenAlone(after({ started: false }))).toBe(false);
   });
 });
@@ -235,6 +240,37 @@ describe("the completion of a record already judged", () => {
     expect(ran).toBe(0);
   });
 
+  it("isolatedDecided: another kind of step never decides, and a refusal does only when it says what refused the plugin", () => {
+    const refusedAdd = (problem?: string) => judgeIsolatedRun({ started: true, added: false, ...(problem === undefined ? {} : { problem }) });
+    expect(baseSteps(record()).some(isolatedDecided)).toBe(false);
+    expect(isolatedDecided(refusedAdd("add answered -509"))).toBe(true);
+    expect(isolatedDecided(refusedAdd(`add answered ${String(ALREADY_REFUSED)}0`))).toBe(true);
+    expect(isolatedDecided(refusedAdd(`add answered ${String(ALREADY_REFUSED)}`))).toBe(false);
+    expect(isolatedDecided(refusedAdd())).toBe(false);
+  });
+
+  it("isolatedStepOf: a plugin that crashed or hung in the probe has to be heard, and isolatedFinished keeps that refusal", () => {
+    const silent: IsolatedRunFacts = { ...WELL, silent: true };
+    const { store, put } = holding();
+    for (const outcome of ["probe.crashed", "probe.timeout"]) {
+      const failed = record({ rating: "unknown", outcome });
+      expect(isolatedStepOf(failed, WELL).result, outcome).toBe(ISOLATED_RESULT.isolated);
+      const step = isolatedStepOf(failed, silent);
+      expect(step, outcome).toMatchObject({ result: ISOLATED_RESULT.refused, code: ISOLATED_CODE.silent });
+      expect(pinAfterStep(pin, step, false)?.verdict, outcome).toBe("refused");
+      const run = { id: "r", steps: [...baseSteps(failed), step] };
+      expect(isolatedFinished({ ...failed, run }), outcome).toBe(true);
+      // a step that let the silence pass is owed again
+      const passed = { ...step, result: ISOLATED_RESULT.isolated };
+      expect(isolatedFinished({ ...failed, run: { id: "r", steps: [passed] } }), outcome).toBe(false);
+      // the same refusal of a plugin that never failed is an older tool's: owed
+      expect(isolatedFinished(record({ run })), outcome).toBe(false);
+      // and the pass that completes a record judges it the same way
+      expect(completeIsolated(store, put(outcome, failed), failed, "urn:p", CELL, () => silent, {})?.step, outcome).toEqual(step);
+    }
+    expect(isolatedStepOf(record(), silent).result).toBe(ISOLATED_RESULT.isolated);
+  });
+
   it("a step that could not run is tried again and replaced; one that ran is not", () => {
     const { store, put } = holding();
     const notRun = judgeIsolatedRun({ started: false, problem: "no server" });
@@ -243,14 +279,20 @@ describe("the completion of a record already judged", () => {
     const done = completeIsolated(store, key, before, "urn:p", CELL, () => WELL, {});
     expect(done?.step.result).toBe(ISOLATED_RESULT.isolated);
     expect(store.record(key)!.run?.steps.filter((s) => s.step === "isolated")).toEqual([done?.step]);
-    // silence from the tool that played its note before the link says nothing; silence that heard the notes does
-    const { midiInputsLinked: _linked, ...beforeTheLink } = WELL;
-    const unheard = judgeIsolatedRun({ ...beforeTheLink, silent: true });
-    const old = record({ run: { id: "r", steps: [...baseSteps(record()), unheard] } });
-    expect(completeIsolated(store, put("unheard", old), old, "urn:p", CELL, () => WELL, {})?.step.result).toBe(ISOLATED_RESULT.isolated);
+    // what older tools refused without asking the plugin is asked again: silence alone, the store's own earlier refusal,
+    // and a refusal with no word why
+    const undecided = [
+      { step: "isolated", result: "refused", code: ISOLATED_CODE.silent, figures: { midiInputsLinked: 1 } },
+      judgeIsolatedRun({ started: true, added: false, problem: `add answered ${String(ALREADY_REFUSED)}` }),
+      judgeIsolatedRun({ started: true, added: false }),
+    ];
+    for (const [i, step] of undecided.entries()) {
+      const old = record({ run: { id: "r", steps: [...baseSteps(record()), step] } });
+      expect(completeIsolated(store, put(`undecided-${String(i)}`, old), old, "urn:p", CELL, () => WELL, {})?.step.result).toBe(ISOLATED_RESULT.isolated);
+    }
     const heard = record({ run: { id: "r", steps: [...baseSteps(record()), judgeIsolatedRun({ ...WELL, silent: true })] } });
     expect(completeIsolated(store, put("heard", heard), heard, "urn:p", CELL, () => WELL, {})).toBeUndefined();
-    const refused = judgeIsolatedRun({ started: true, added: false });
+    const refused = judgeIsolatedRun({ started: true, added: false, problem: "add answered -101" });
     const seen = record({ run: { id: "r", steps: [...baseSteps(record()), refused] } });
     expect(completeIsolated(store, put("seen", seen), seen, "urn:p", CELL, () => WELL, {})).toBeUndefined();
   });
@@ -258,7 +300,7 @@ describe("the completion of a record already judged", () => {
   it("the pass moves each pin with its step, counts them, and a second pass runs only the step that could not run", () => {
     const { store, put } = holding();
     const keys = ["a", "b", "c"].map((n) => put(n, record()));
-    const facts: Record<string, IsolatedRunFacts> = { "urn:a": WELL, "urn:b": { ...WELL, silent: true }, "urn:c": { started: false, problem: "no jackd" } };
+    const facts: Record<string, IsolatedRunFacts> = { "urn:a": WELL, "urn:b": { ...WELL, finite: false }, "urn:c": { started: false, problem: "no jackd" } };
     const ctx = { settings: { hostProfile: { id: "omx-clap-host" }, lv2Dirs: [], clapDirs: [] }, store, env: {}, log: () => {}, isolatedRunner: (uri: string) => facts[uri]! } as unknown as SyncContext;
     const state = {
       entries: { k: { plugins: ["a", "b", "c"].map((n, i) => ({ uri: `urn:${n}`, outcome: "qualified", record: keys[i], pin: { uri: `urn:${n}`, integrity: {}, verdict: "isolated" } })) } },
@@ -267,7 +309,7 @@ describe("the completion of a record already judged", () => {
     expect(first).toMatchObject({ isolated: 1, refused: 1, notRun: 1 });
     const [a, b, c] = first.state.entries["k"]!.plugins;
     expect([a?.outcome, a?.pin?.verdict]).toEqual(["qualified", "isolated"]);
-    expect([b?.outcome, b?.pin?.verdict, b?.code]).toEqual(["refused", "refused", ISOLATED_CODE.silent]);
+    expect([b?.outcome, b?.pin?.verdict, b?.code]).toEqual(["refused", "refused", ISOLATED_CODE.nonFinite]);
     expect([c?.outcome, c?.pin?.verdict]).toEqual(["unmeasured", undefined]);
     const second = isolatedPass(ctx, first.state);
     expect(second).toMatchObject({ isolated: 0, refused: 0, notRun: 1 });
@@ -319,6 +361,15 @@ describe("a memory gap and nothing else (the Pi, 2026-11-02: 38 plugins qualifie
     expect(isolatedPass(ctx, r.state).repinned).toBe(0);
   });
 
+  it("a crashed plugin whose run alone goes well stays crashed and refused after the pass", () => {
+    const crashed = { ...withVerdict({ ...gap([], "unsuitable"), host: "omx-clap-host" }), probe: { outcome: "probe.crashed" }, run: { id: "r", steps: baseSteps(record()) } };
+    const { store, put } = holding();
+    const ctx = { settings: { hostProfile: { id: "omx-clap-host" }, lv2Dirs: [], clapDirs: [] }, store, env: {}, log: () => {}, isolatedRunner: () => WELL } as unknown as SyncContext;
+    const was = { uri: "urn:x", outcome: "crashed", code: "probe.crashed", record: put("x", crashed as unknown as QualificationRecord), pin: { uri: "urn:x", integrity: {}, verdict: "refused" } };
+    const r = isolatedPass(ctx, { entries: { k: { root: "/", plugins: [was] } } } as unknown as SyncState);
+    expect([r.isolated, r.state.entries["k"]!.plugins[0]]).toEqual([1, was]);
+  });
+
   it("a plugin the state holds no pin for, whose step is still owed, is pinned once the step has run (plugin-qualification#316)", () => {
     const dir = mkdtempSync(join(scratch, "owed-"));
     writeFileSync(join(dir, "a.so"), "so");
@@ -326,7 +377,7 @@ describe("a memory gap and nothing else (the Pi, 2026-11-02: 38 plugins qualifie
     const owed = { ...withVerdict(gap([clean, memory])), binary: { path: "a.so", ...bytes }, run: { id: "r", steps: baseSteps(record()) } };
     const { store, put } = holding();
     const keys = ["ok", "no", "off"].map((n) => put(n, { ...owed, plugin: { ...owed.plugin, id: `urn:${n}` } } as unknown as QualificationRecord));
-    const facts: Record<string, IsolatedRunFacts> = { "urn:ok": WELL, "urn:no": { ...WELL, silent: true }, "urn:off": { started: false, problem: "no jackd" } };
+    const facts: Record<string, IsolatedRunFacts> = { "urn:ok": WELL, "urn:no": { ...WELL, finite: false }, "urn:off": { started: false, problem: "no jackd" } };
     const ctx = {
       settings: { hostProfile: { id: "omx-clap-host" }, lv2Dirs: [], clapDirs: [] },
       store,
@@ -383,14 +434,24 @@ describe("pinFromRecord — the pin a record gives back", () => {
     ({ ...record(), binary: { path: "a.so", ...bytes }, run: { id: "r", steps: [{ step: "isolated", result }] } }) as unknown as QualificationRecord;
 
   it("keys the pin by the installed file, sorts its files by path and carries the word the step earned", () => {
-    const pinned = pinFromRecord(withStep("isolated"), "/b/amp.lv2");
+    const pinned = pinFromRecord(withStep("isolated"), "/b/amp.lv2", "h");
     expect(pinned).toEqual({ uri: "urn:p", integrity: { files: [bytes.files[1], bytes.files[0]], layout: bytes.layout }, verdict: "isolated" });
-    expect(pinFromRecord(withStep("refused"), "/b/amp.lv2")?.verdict).toBe("refused");
+    expect(pinFromRecord(withStep("refused"), "/b/amp.lv2", "h")?.verdict).toBe("refused");
+  });
+
+  it("an unsuitable verdict of the host stands over a run alone that went well; another host's, or an unmeasured one, does not", () => {
+    const rated = (host: string, rating: string, measured = true): QualificationRecord => ({ ...withStep("isolated"), verdicts: [{ host, rating, measured, qualified: false, reasons: [] }] }) as unknown as QualificationRecord;
+    const word = (r: QualificationRecord): string | undefined => pinFromRecord(r, "/b/amp.lv2", "h")?.verdict;
+    expect(word(rated("h", "unsuitable"))).toBe("refused");
+    expect([rated("h", "unsuitable"), rated("other", "unsuitable"), rated("h", "unsuitable", false)].map((r) => ratedUnsuitable(r, "h"))).toEqual([true, false, false]);
+    expect([rated("h", "conditional"), rated("other", "unsuitable"), rated("h", "unsuitable", false)].map(word)).toEqual(["isolated", "isolated", "isolated"]);
+    const pin = pinFromRecord(withStep("isolated"), "/b/amp.lv2", "h");
+    expect(pinAfterStep(pin, judgeIsolatedRun({ started: false }), true)?.verdict).toBe("refused");
   });
 
   it("gives nothing when no step decided, or the record holds no whole pin", () => {
-    expect(pinFromRecord(withStep("not-run"), "/b")).toBeUndefined();
-    expect(pinFromRecord(record(), "/b")).toBeUndefined();
-    expect(pinFromRecord({ ...withStep("isolated"), binary: { path: "a.so", files: [] } } as unknown as QualificationRecord, "/b")).toBeUndefined();
+    expect(pinFromRecord(withStep("not-run"), "/b", "h")).toBeUndefined();
+    expect(pinFromRecord(record(), "/b", "h")).toBeUndefined();
+    expect(pinFromRecord({ ...withStep("isolated"), binary: { path: "a.so", files: [] } } as unknown as QualificationRecord, "/b", "h")).toBeUndefined();
   });
 });

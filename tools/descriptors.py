@@ -156,17 +156,24 @@ def file_sha256(path):
 # ---- the schema ---------------------------------------------------------------------------------
 
 def schema_candidates(env=None):
-    """Where the one schema is looked for, in order: the setting, this package's omx-contract, the installed one."""
+    """Where the one schema is looked for, in order: the setting, the installed omx-contract, this package's own copy. The
+    installed one first: what is described is written by the installed plugin-hostd, whose words the copy, fixed when this
+    package was built or its lockfile written, can be too old to hold.
+
+    PRE: none (no `env` is the process's own).
+    POST: the setting alone when it is set, else the installed schema first (checked)."""
     env = os.environ if env is None else env
     named = env.get(DESCRIPTOR_SCHEMA_ENV)
     if named:
         return [named]
     rel = os.path.join("schema", "omx-contract.schema.json")
-    return [
+    found = [
+        DESCRIPTOR_SCHEMA_INSTALLED,
         os.path.join(PKG, "node_modules", "@openmixer", "omx-contract", rel),  # a checkout
         os.path.join(os.path.dirname(PKG), "omx-contract", rel),  # installed beside this package
-        DESCRIPTOR_SCHEMA_INSTALLED,
     ]
+    assert found[0] == DESCRIPTOR_SCHEMA_INSTALLED, "schema_candidates: POST: the installed schema first"
+    return found
 
 
 CLAP_KIND_VECTORS_ENV = "OMX_CONTRACT_KIND_VECTORS"

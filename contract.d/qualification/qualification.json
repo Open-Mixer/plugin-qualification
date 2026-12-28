@@ -4,7 +4,7 @@
   "x-omx-contract": "0.23",
   "info": {
     "title": "What a qualification measures and records",
-    "version": "0.3.0",
+    "version": "0.4.0",
     "x-owner": "plugin-qualification",
     "x-stability": "experimental",
     "x-requires": [
@@ -1278,6 +1278,26 @@
             "description": "The plugin started threads of its own: it is not real-time unsafe, and it may share a worker.",
             "x-code": 0,
             "x-text": "The plugin started threads of its own."
+          }
+        ]
+      },
+      "QUALIFICATION_OWN_CHAIN_CONDITIONAL_CODES": {
+        "description": "The reason codes of a real-time fault alone: inside its audio call the plugin asked for memory, locked, waited or called the system. A plugin whose every conditional reason is one of them, or a groupable one, may share a worker with the members of its own chain and with no other chain. A plugin that crashed or did not end its check runs alone, whatever else is said of it.",
+        "x-since": "0.4.0",
+        "oneOf": [
+          {
+            "const": "hosting.rt-safety.violations-in-run",
+            "title": "hostingRtSafetyViolationsInRun",
+            "description": "Inside its audio call the plugin asked for memory, locked, waited or called the system.",
+            "x-code": 0,
+            "x-text": "The plugin did something in its audio call that can take too long."
+          },
+          {
+            "const": "hosting.rt-safety.violations-under-notes",
+            "title": "hostingRtSafetyViolationsUnderNotes",
+            "description": "Inside its audio call the plugin asked for memory, locked, waited or called the system while it played notes.",
+            "x-code": 1,
+            "x-text": "The plugin did something in its audio call that can take too long while it played notes."
           }
         ]
       },

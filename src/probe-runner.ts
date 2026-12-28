@@ -37,17 +37,14 @@ import {
   PROBE_NOTES_CURVE_ENV,
   PROBE_NOTES_ENV,
   PROBE_INSTANTIATED_MARK_ENV,
-  CLAP_QUALIFY_TIMEOUT_S,
-  CLAP_SWEEP_BLOCKS,
   CLAP_SWEEP_FRAMES,
-  LV2_HOSTING_BLOCK_FRAMES,
-  LV2_HOSTING_TIMEOUT_S,
   LV2_MEASURE_TOOL_NAME,
   MEMORY_BOUND_EXIT_ENV,
   PROBE_RUNNER_DEFAULT,
   PROBE_RUNNER_ENV,
   QUALIFY_QUANTA,
 } from "./qualify-declarations.js";
+import { clapRunnerArgs, lv2RunnerArgs } from "./runner-args.js";
 import { clapKeyId } from "./hosting-suitability.js";
 import { ensure } from "./contract-check.js";
 
@@ -91,76 +88,13 @@ export interface ProbeTargetOptions {
   readonly memory?: MemoryBound;
   /** Host extensions to offer beyond the prober's own (a CLAP run). */
   readonly offer?: readonly string[];
+  /** Nothing plays on this machine: the runner may measure at real-time priority. Without it a run stays below the audio threads. */
+  readonly quietMachine?: boolean;
   /** The wall clock the runner gives one run, in seconds; else the format's declared one. */
   readonly wallS?: number;
   readonly run?: ProbeRun;
   readonly env?: Readonly<Record<string, string | undefined>>;
   readonly exists?: (path: string) => boolean;
-}
-
-/** The runner's arguments for a CLAP file; `child` is the prober the runner starts. */
-export function clapRunnerArgs(
-  options: {
-    rates: readonly number[];
-    quantum?: number;
-    blocks?: number;
-    dataBytes?: number;
-    offer?: readonly string[];
-    wallS?: number;
-    out: string;
-    log: string;
-    child: string;
-  },
-  binaryPath: string,
-  id: string | undefined,
-): string[] {
-  return [
-    "run",
-    "--child",
-    options.child,
-    "--rates",
-    options.rates.join(","),
-    "--quantum",
-    String(options.quantum ?? CLAP_SWEEP_FRAMES),
-    "--blocks",
-    String(options.blocks ?? CLAP_SWEEP_BLOCKS),
-    ...(options.offer === undefined || options.offer.length === 0 ? [] : ["--offer", options.offer.join(",")]),
-    "--wall-s",
-    String(options.wallS ?? CLAP_QUALIFY_TIMEOUT_S),
-    ...(options.dataBytes === undefined ? [] : ["--data-bytes", String(options.dataBytes)]),
-    "--out",
-    options.out,
-    "--log",
-    options.log,
-    binaryPath,
-    ...(id === undefined ? [] : [id]),
-  ];
-}
-
-/**
- * The runner's arguments for an LV2 plugin, named as `lv2:<uri>` and measured by `lv2_measure`: the one this run
- * located when `child` names it, else the one the runner looks for where the packages install it.
- */
-export function lv2RunnerArgs(
-  options: { rates: readonly number[]; quantum?: number; dataBytes?: number; wallS?: number; out: string; log: string; child?: string },
-  uri: string,
-): string[] {
-  return [
-    "run",
-    ...(options.child === undefined ? [] : ["--child", options.child]),
-    "--rates",
-    options.rates.join(","),
-    "--quantum",
-    String(options.quantum ?? LV2_HOSTING_BLOCK_FRAMES),
-    "--wall-s",
-    String(options.wallS ?? LV2_HOSTING_TIMEOUT_S),
-    ...(options.dataBytes === undefined ? [] : ["--data-bytes", String(options.dataBytes)]),
-    "--out",
-    options.out,
-    "--log",
-    options.log,
-    `lv2:${uri}`,
-  ];
 }
 
 /** One probe output and the bytes it was read from (the bytes are what gets copied beside the record). */
@@ -210,7 +144,8 @@ function runOne(target: PluginTarget, options: ProbeTargetOptions, invocation: R
     let expectedId: string;
     const wall = options.wallS === undefined ? {} : { wallS: options.wallS };
     const bound = options.memory === undefined ? {} : { dataBytes: options.memory.bytes };
-    const at = { rates: invocation.rates, quantum: invocation.quantum, ...bound };
+    const quiet = options.quietMachine === true ? { quietMachine: true } : {};
+    const at = { rates: invocation.rates, quantum: invocation.quantum, ...bound, ...quiet };
     if (target.format === "clap") {
       if (target.binaryPath === undefined) throw new ProbeRunnerError(`${target.uri}: no .clap to load; name the file or a directory holding it`);
       expectedId = clapKeyId(target.uri) ?? target.uri;

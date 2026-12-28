@@ -39,6 +39,8 @@ export interface QualifyArgs {
   readonly blocks?: number;
   /** `--memory-limit`: bytes, or `off`; absent is the default, half of the RAM. */
   readonly memoryLimit?: number | "off";
+  /** `--quiet-machine`: nothing plays here, so the runner may measure at real-time priority. */
+  readonly quietMachine: boolean;
   readonly out?: string;
   /** `--pins`: where the pins file is written. */
   readonly pins?: string;
@@ -63,7 +65,13 @@ function numberList(text: string | undefined): number[] | undefined {
   return out.every((n) => Number.isInteger(n) && n > 0) ? out.sort((a, b) => a - b) : undefined;
 }
 
+/**
+ * The words of `plugin-qualify`'s command line, held to {@link QUALIFY_OPTIONS}.
+ * PRE: `argv` is a list of words (the program's own name left out); a word that is no text is refused by a throw.
+ * POST: the words read, or the first of them that cannot stand; a run without `--help` names targets or `--all`, never both.
+ */
 export function parseQualifyArgs(argv: readonly string[]): ParseResult {
+  if (!argv.every((word) => typeof word === "string")) throw new TypeError("parseQualifyArgs: PRE: every word is text");
   const known = new Set(QUALIFY_OPTIONS.map((o) => o.flag));
   const takesValue = new Set(QUALIFY_OPTIONS.filter((o) => o.value !== undefined).map((o) => o.flag));
   const seen = new Map<string, string | true>();
@@ -116,6 +124,7 @@ export function parseQualifyArgs(argv: readonly string[]): ParseResult {
   const out = seen.get("--out") as string | undefined;
   const pins = seen.get("--pins") as string | undefined;
   if (pins !== undefined && pins.startsWith("--")) return { ok: false, error: { code: TEXT_CODE.cliPinsFile } };
+  if (!help && all === targets.length > 0) throw new Error("parseQualifyArgs: POST: targets or --all, one of the two");
   const hostProfiles = [...new Set(profileSpecs.length > 0 ? profileSpecs : [defaultOf("--host-profile")])];
   return {
     ok: true,
@@ -128,6 +137,7 @@ export function parseQualifyArgs(argv: readonly string[]): ParseResult {
       cellsPerPluginBudget,
       ...(blocks === undefined ? {} : { blocks }),
       ...(memory === undefined ? {} : { memoryLimit: memory.bytes }),
+      quietMachine: seen.has("--quiet-machine"),
       ...(out === undefined ? {} : { out }),
       ...(pins === undefined ? {} : { pins }),
       format: format as OutputFormat,

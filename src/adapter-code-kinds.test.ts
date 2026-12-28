@@ -205,8 +205,8 @@ describe("x-since names the version of the domain document that first carried th
   // to 0.1.2 with two items of its own (plugin-hostd 0.23): the groupable conditional codes and the no-figures reasons, and to
   // 0.1.3 with words in items it already had (plugin-hostd-contract 0.23.12): three reason params and a memory-limit mechanism,
   // to 0.1.4 in plugin-hostd with no new item, and to 0.2.0 here (the qualification recut's wave 2) with three items of its own:
-  // the words the engine refuses with, its depths and its servers, and the behaviour run's groups and steps, and to 0.3.0
-  // with the latency line
+  // the words the engine refuses with, its depths and its servers, and the behaviour run's groups and steps, to 0.3.0
+  // with the latency line, and to 0.4.0 with the reasons that keep a plugin in its own chain
   const V120 = [
     "HOST_CLASSES", "SET_TIERS", "HOST_PROFILES", "SYNC_SETTINGS", "OFFERS", "PACKAGE_FORMATS", "PACKAGE_DISTROS", "PACKAGE_ARCHES",
     "VERDICT_HOSTINGS", "VERDICT_ARMS", "REASON_PARAMS", "REASON_PARAM_WORDS", "RECORD_TIERS", "MEMORY_LIMIT_MECHANISMS", "NOTE_SWEEP_DIALECTS",
@@ -218,6 +218,7 @@ describe("x-since names the version of the domain document that first carried th
   const V012 = ["GROUPABLE_CONDITIONAL_CODES", "NO_FIGURES_REASONS"].map((n) => `QUALIFICATION_${n}`);
   const V020 = ["ENGINE_REFUSALS", "DEPTHS", "SERVERS", "BEHAVIOUR_GROUPS", "BEHAVIOUR_STEPS"].map((n) => `QUALIFICATION_${n}`);
   const V030 = ["LATENCY_LINE_MS"].map((n) => `QUALIFICATION_${n}`);
+  const V040 = ["OWN_CHAIN_CONDITIONAL_CODES"].map((n) => `QUALIFICATION_${n}`);
   const semver = (v: string) => v.split(".").map(Number);
   const above = (a: string, b: string) => {
     const [x, y] = [semver(a), semver(b)];
@@ -230,13 +231,13 @@ describe("x-since names the version of the domain document that first carried th
       expect(above(schema["x-since"] as string, original.info.version), `${item} x-since ${String(schema["x-since"])} is above ${original.info.version}`).toBe(false);
     }
   });
-  it("is 0.1.0 for every item the domain started again with: those it was created with, the record store's, the adapter's, its hosts', the unit provenances; 0.1.2 for its two own, 0.2.0 for the engine's three and the behaviour run's two; 0.3.0 for the latency line", () => {
+  it("is 0.1.0 for every item the domain started again with: those it was created with, the record store's, the adapter's, its hosts', the unit provenances; 0.1.2 for its two own, 0.2.0 for the engine's three and the behaviour run's two; 0.3.0 for the latency line; 0.4.0 for the reasons of an own chain", () => {
     for (const [item, schema] of Object.entries(original.components.schemas)) {
-      expect(schema["x-since"], item).toBe(V012.includes(item) ? "0.1.2" : V020.includes(item) ? "0.2.0" : V030.includes(item) ? "0.3.0" : "0.1.0");
+      expect(schema["x-since"], item).toBe(V012.includes(item) ? "0.1.2" : V020.includes(item) ? "0.2.0" : V030.includes(item) ? "0.3.0" : V040.includes(item) ? "0.4.0" : "0.1.0");
     }
     // plugin-hostd 0.21.0 ships the domain without QUALIFICATION_MACHINE_CLASSES, which nothing reads (ownership map rows 5 and 20): 16 created with it
-    expect(Object.keys(original.components.schemas)).toHaveLength(16 + V120.length + V130.length + V140.length + V150.length + V012.length + V020.length + V030.length);
-    for (const item of [...V120, ...V130, ...V140, ...V150, ...V020, ...V030]) expect(original.components.schemas[item], item).toBeDefined();
+    expect(Object.keys(original.components.schemas)).toHaveLength(16 + V120.length + V130.length + V140.length + V150.length + V012.length + V020.length + V030.length + V040.length);
+    for (const item of [...V120, ...V130, ...V140, ...V150, ...V020, ...V030, ...V040]) expect(original.components.schemas[item], item).toBeDefined();
     expect(original.components.schemas.QUALIFICATION_MACHINE_CLASSES).toBeUndefined();
   });
   it("the document's major and minor are its newest item's: a new item raises them, and they rise for nothing else", () => {

@@ -17,6 +17,8 @@
  *                    and copies its input to its outputs: silent under notes, loud under noise on its input.
  *   synth-sweep.lv2  built with -DFIXTURE_SWEEP_COST, the same, which burns a large fixed load per sample whenever its
  *                    gain is anything but its default 1.0: costly under a parameter sweep, cheap at its defaults.
+ *   synth-moved.lv2  built with -DFIXTURE_MOVED, synth-sweep.lv2 whose TTL gives the gain a default of 0.5: at its
+ *                    defaults it costs what the other costs with its gain moved.
  *   synth-decay.lv2  built with -DFIXTURE_DECAY_MS=100, the same, whose every voice ends 100 ms after its note on, on
  *                    any key: a decaying patch (a pluck, a piano let ring), held down and silent before a timed run ends.
  *   synth-late.lv2   built with -DFIXTURE_LATE_MS=300, the same, which ignores every note for its first 300 ms after
@@ -60,6 +62,10 @@ static void (*volatile fixture_free)(void *) = free;
 #define FIXTURE_URI "urn:plugin-qualify:fixture:lv2-synth-input"
 #elif defined FIXTURE_INPUT_THRU
 #define FIXTURE_URI "urn:plugin-qualify:fixture:lv2-synth-thru"
+#elif defined FIXTURE_MOVED
+#define FIXTURE_URI "urn:plugin-qualify:fixture:lv2-synth-moved"
+#define FIXTURE_SWEEP_COST
+static volatile double fixture_sink;
 #elif defined FIXTURE_SWEEP_COST
 #define FIXTURE_URI "urn:plugin-qualify:fixture:lv2-synth-sweep"
 static volatile double fixture_sink;

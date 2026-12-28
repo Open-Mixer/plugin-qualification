@@ -325,9 +325,12 @@ export function withPoolStep(steps: readonly RunStep[], step: RunStep): RunStep[
 /**
  * The pin a record can give back to a plugin whose state lost it: what {@link pinFromRecord} gives, with the pool word
  * of the record's pool step.
+ * PRE: none (a record that gives no pin is answered `undefined`). POST: a refused pin carries no pool word.
  */
-export function pinFromRecordWithPool(record: QualificationRecord, root: string): PinEntry | undefined {
-  return pinAfterPool(pinFromRecord(record, root), poolStepOf(record.run));
+export function pinFromRecordWithPool(record: QualificationRecord, root: string, host: string): PinEntry | undefined {
+  const pin = pinAfterPool(pinFromRecord(record, root, host), poolStepOf(record.run));
+  ensure(pin?.verdict !== "refused" || pin.pool === undefined, "pinFromRecordWithPool: a refused pin carries no pool word");
+  return pin;
 }
 
 /**

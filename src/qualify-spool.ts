@@ -25,13 +25,14 @@
  *   `pin_clear` are the daemon's, and the store's records are its writer's. Every file is written by a temporary file
  *   in the same directory renamed over the target.
  */
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, unlinkSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 import { SYNC_CONF, parseSyncConf } from "./qualify-sync.js";
 import { clapAddressParts } from "./hosting-suitability.js";
 import { ensure } from "./contract-check.js";
+import { SPAWNED_STORE } from "./qualification-store.js";
 
 
 export interface SpoolRequest {
@@ -133,8 +134,7 @@ export function writeAtomic(target: string, text: string, beforeRename?: () => v
 
 export interface SpoolConfig {
   readonly spoolDir: string;
-  /** The store's writer (`plugin-qualification-db-write`) and the scope it writes, for a figure-less record. */
-  readonly writer: readonly string[];
+  /** The store's scope a figure-less record is written into. */
   readonly scope: "user" | "system";
   readonly budgetMs: number;
   /** The check's command, `plugin-qualify-sync` and its arguments (the store's scope); `--plugin <uri>` is appended. */
@@ -153,29 +153,44 @@ export interface SpoolDeps {
 /**
  * The store's names of a plugin-hostd uri: a CLAP address by `clap` and its id (clapAddressParts), an LV2 plugin by `lv2` and its URI.
  * PRE: none (any string). POST: `{ format: "clap", uri: <id, else uri> }` for a CLAP address, else `{ format: "lv2" }` with
- * `uri` stripped of one leading `lv2:`.
+ * `uri` stripped of one leading `lv2:`, which `lv2://host/x` does not have: that is a uri of the scheme lv2.
  */
 export function storeKeyOf(uri: string): { readonly format: "clap" | "lv2"; readonly uri: string } {
   const parts = clapAddressParts(uri);
   const key: { readonly format: "clap" | "lv2"; readonly uri: string } =
-    parts !== undefined ? { format: "clap", uri: parts.id ?? uri } : { format: "lv2", uri: uri.startsWith("lv2:") ? uri.slice(4) : uri };
+    parts !== undefined ? { format: "clap", uri: parts.id ?? uri } : { format: "lv2", uri: uri.replace(/^lv2:(?!\/\/)/, "") };
   ensure((key.format === "clap") === (parts !== undefined), "storeKeyOf: a CLAP address is stored by clap, anything else by lv2");
   return key;
 }
 
-/** The writer's argv for the figure-less record of a request: its files in byte order of the path. */
+/**
+ * What the store's writer is told for the figure-less record of a request.
+ * PRE: `reason` is not empty (the writer checks the word, and a request with no file, by code).
+ * POST: the verb first, and one `--file <path>=<sha256>` for every file of the request, in byte order of the path.
+ */
 export function noFiguresArgv(cfg: SpoolConfig, request: SpoolRequest, reason: string): string[] {
+  if (reason === "") throw new TypeError("noFiguresArgv: a check with no figures names the reason it ended with");
   const key = storeKeyOf(request.uri);
   const files = [...request.files].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-  return [...cfg.writer, "no-figures", "--scope", cfg.scope, "--format", key.format, "--uri", key.uri, "--host", "omx-clap-host", "--reason", reason,
+  const args = ["no-figures", "--scope", cfg.scope, "--format", key.format, "--uri", key.uri, "--host", "omx-clap-host", "--reason", reason,
     ...files.flatMap((f) => ["--file", `${f.path}=${f.sha256}`])];
+  ensure(files.length === request.files.length && files.every((f, i) => i === 0 || files[i - 1]!.path <= f.path), "noFiguresArgv: every file is named, in byte order of the path");
+  return args;
 }
 
-/** The default: the writer run, its refusal (its standard error) when it refuses. */
+/**
+ * The default: the writer run the one way this package calls it ({@link SPAWNED_STORE}, which names the installed contract
+ * directory: run by hand it has none on a machine without the -devel packages, and refuses every record).
+ * PRE: `reason` is not empty.
+ * POST: undefined exactly when the writer exited 0, so the record is in the store; else its refusal, never empty (checked).
+ */
 export const defaultNoFigures: NonNullable<SpoolDeps["noFigures"]> = (request, reason, cfg) => {
-  const [cmd, ...args] = noFiguresArgv(cfg, request, reason);
-  const r = spawnSync(cmd!, args, { encoding: "utf8" });
-  return r.status === 0 ? undefined : (r.stderr || r.error?.message || `exit ${String(r.status)}`).trim();
+  if (reason === "") throw new TypeError("defaultNoFigures: a check with no figures names the reason it ended with");
+  const r = SPAWNED_STORE("write", noFiguresArgv(cfg, request, reason));
+  if (r.status === 0) return undefined;
+  const refusal = r.stderr.trim() || (r.missing === true ? "the command is not installed" : `exit ${String(r.status)}`);
+  ensure(refusal !== "", "defaultNoFigures: a refusal says why");
+  return refusal;
 };
 
 export type SpoolOutcome =

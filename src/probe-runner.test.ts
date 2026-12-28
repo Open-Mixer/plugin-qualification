@@ -16,7 +16,8 @@ import { afterAll, describe, expect, it } from "vitest";
 import { HOSTING_CODE } from "./hosting-codes.js";
 import type { AdmissionRuns } from "./host-admission.js";
 import { shippedHostProfile, JALV_PROFILE, OMX_CLAP_HOST_CONFIGURED_EXTENSIONS, OMX_CLAP_HOST_PROFILE, OPENMIXER_CONSOLE_PROFILE } from "./host-profiles.js";
-import { ProbeRunnerError, clapRunnerArgs, lv2RunnerArgs, probeRunnerTool, probeTarget, qualifyTargets, type ProbeRun } from "./probe-runner.js";
+import { ProbeRunnerError, probeRunnerTool, probeTarget, qualifyTargets, type ProbeRun } from "./probe-runner.js";
+import { clapRunnerArgs, lv2RunnerArgs } from "./runner-args.js";
 import { mergeRunsByRecord, stderrCopyFileName, writeQualification } from "./qualification-record.js";
 import { fixtureJson, fixtureText, clapLineFixture, probeOutputOfLine, withoutMemoryBudget } from "./probe-output-fixtures.js";
 import {
@@ -90,6 +91,13 @@ describe("the runner's arguments", () => {
     expect(clapRunnerArgs({ ...base, offer: ["clap.a", "clap.b"] }, "/x.clap", "id")[clapRunnerArgs({ ...base, offer: ["x"] }, "/x.clap", "id").indexOf("--offer") + 1]).toBe("clap.a,clap.b");
     expect(clapRunnerArgs({ ...base, offer: [] }, "/x.clap", "id")).not.toContain("--offer");
     expect(clapRunnerArgs(base, "/x.clap", undefined).at(-1)).toBe("/x.clap");
+  });
+
+  it("the runner is told that the machine is quiet only when the caller said so, for both formats", () => {
+    const base = { rates: [48000], out: "o", log: "l", child: "c" };
+    const both = (quiet: { quietMachine?: boolean }) => [clapRunnerArgs({ ...base, ...quiet }, "/x.clap", "id"), lv2RunnerArgs({ ...base, ...quiet }, "urn:x")];
+    for (const args of both({ quietMachine: true })) expect(args.slice(0, 2)).toEqual(["run", "--quiet-machine"]);
+    for (const args of [...both({ quietMachine: false }), ...both({})]) expect(args).not.toContain("--quiet-machine");
   });
 
   it("an LV2 plugin is run as lv2:<uri> under its own deadline", () => {

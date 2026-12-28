@@ -207,6 +207,7 @@ export class QualificationStore {
   private user: StoredRecord[] | undefined;
   private readonly run: StoreRun;
   private readonly env: Readonly<Record<string, string | undefined>>;
+  private readonly shipped = new Map<string, ReadonlyMap<string, StoredRecord>>();
   private absentBase: string | undefined;
   private readonly baseAbsentListeners: ((path: string) => void)[] = [];
 
@@ -281,11 +282,20 @@ export class QualificationStore {
     return this.userRecords().find((u) => sameKey(shadowKeyOf(u), key))?.record;
   }
 
-  /** The cells of the records of a plugin, the user layer first, a base record only where the user has none of its key. */
-  results(filter: { readonly format: string; readonly uri?: string; readonly hostClass: string; readonly binaryPath?: string }): StoredResult[] {
-    const args = ["--json", "--format", filter.format, ...(filter.uri === undefined ? [] : ["--uri", filter.uri]), ...(filter.binaryPath === undefined ? [] : ["--binary-path", filter.binaryPath]), "--host-class", filter.hostClass];
+  /**
+   * The cells of the records of a plugin, the user layer first, a base record only where the user has none of its key; with
+   * `layer`, that layer's alone, whatever the other holds.
+   *
+   * PRE: the format is a word; anything else is refused by a throw.
+   * POST: every file states its scheme; with `layer`, a line of the other one throws `store-output`.
+   */
+  results(filter: { readonly format: string; readonly uri?: string; readonly hostClass: string; readonly binaryPath?: string; readonly layer?: "user" | "base" }): StoredResult[] {
+    if (typeof filter.format !== "string" || filter.format === "") throw new TypeError("results: a format is given");
+    const args = ["--json", ...(filter.layer === undefined ? [] : ["--layer", filter.layer]), "--format", filter.format, ...(filter.uri === undefined ? [] : ["--uri", filter.uri]), ...(filter.binaryPath === undefined ? [] : ["--binary-path", filter.binaryPath]), "--host-class", filter.hostClass];
     // an entry with no scheme is `file/1`: every digest the store held before the schemes is a whole file's
-    return (lines(this.read("query", args), "query", isResultLine) as StoredResult[]).map((r) => ({ ...r, files: r.files.map((f) => ({ ...f, scheme: fileSchemeOf(f) })) }));
+    const found = lines(this.read("query", args), "query", isResultLine) as StoredResult[];
+    if (filter.layer !== undefined && found.some((r) => r.layer !== filter.layer)) throw new StoreError("store-output", `plugin-qualification-db query: POST: a line of another layer than ${filter.layer}`);
+    return found.map((r) => ({ ...r, files: r.files.map((f) => ({ ...f, scheme: fileSchemeOf(f) })) }));
   }
 
   /** The records of the merged answer for a plugin's shadow keys, whole (`query --json --records`, no layer). */
@@ -309,6 +319,27 @@ export class QualificationStore {
     const found = lines(this.read("query", args), "query --records --rate --quantum", (v) => isRecordLine(v) && (v as Record<string, unknown>)["set"] !== undefined) as StoredRecord[];
     if (found.length > 1) throw new StoreError("store-output", `plugin-qualification-db query --records --rate --quantum: ${String(found.length)} records claim ${keyLabel(key)} at ${String(cell.rate)}/${String(cell.quantum)}`);
     return found[0];
+  }
+
+  /**
+   * The base's record that claims a cell, for every key of a host class, by {@link keyId}: `query --json --records --layer base
+   * --rate --quantum`, asked once per class and cell. The user layer hides a base record of its own key from every other
+   * question of this class; this one sees it, so that the two can be compared (plugin-qualification#138).
+   *
+   * PRE: the cell's rate and quantum are positive integers (anything else throws before the reader runs).
+   * POST: each record is the base's and stands under its own key; a key given twice throws `store-output`.
+   */
+  shippedAt(hostClass: string, cell: { readonly rate: number; readonly quantum: number }): ReadonlyMap<string, StoredRecord> {
+    if (!Number.isInteger(cell.rate) || cell.rate <= 0 || !Number.isInteger(cell.quantum) || cell.quantum <= 0) throw new TypeError(`shippedAt: a cell is a positive rate and quantum, not ${String(cell.rate)}/${String(cell.quantum)}`);
+    const id = `${hostClass}\0${String(cell.rate)}/${String(cell.quantum)}`;
+    const known = this.shipped.get(id);
+    if (known !== undefined) return known;
+    const args = ["--json", "--records", "--layer", "base", "--host-class", hostClass, "--rate", String(cell.rate), "--quantum", String(cell.quantum)];
+    const found = lines(this.read("query", args), "query --records --rate --quantum", (v) => isRecordLine(v) && (v as Record<string, unknown>)["layer"] === "base" && (v as Record<string, unknown>)["set"] !== undefined) as StoredRecord[];
+    const byKey = new Map(found.map((r) => [keyId(shadowKeyOf(r)), r]));
+    if (byKey.size !== found.length) throw new StoreError("store-output", `plugin-qualification-db query --records --rate --quantum: POST: ${String(found.length)} shipped records of ${String(byKey.size)} keys at ${String(cell.rate)}/${String(cell.quantum)}`);
+    this.shipped.set(id, byKey);
+    return byKey;
   }
 
   /** What the scope's own layer holds per format: `counts --layer user --json`. */

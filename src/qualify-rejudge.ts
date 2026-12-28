@@ -40,7 +40,7 @@ import {
   memoryOfCell,
   tiersOf,
   unmeasuredWordOf,
-  verdictRows,
+  recordCrashOf, verdictRows,
   type NotMeasured,
   type OwedMeasurement,
   type QualificationRecord,
@@ -192,8 +192,11 @@ export class RejudgeRefusal extends Error {}
  * probe's own, which is the oracle of the store spec's case C6b. The figures, who took them and when are as they were;
  * only the verdicts, the tiers and the cost reasons beside them are new. `at` is the prior re-judge's when nothing else
  * differs, so that a second run leaves the record alone.
+ * PRE: `probe` is the output `record` was judged from: the same plugin, else refused by a throw.
+ * POST: the figures, their tool and their time are the record's own.
  */
 export function rejudgeWithOutput(record: QualificationRecord, probe: ProbeOutput, options: { readonly host: string; readonly by: string; readonly at: string }): { record: QualificationRecord; owes: readonly OwedMeasurement[] } {
+  if (probe.plugin.id !== record.plugin.id) throw new TypeError(`rejudgeWithOutput: PRE: the probe output of ${record.plugin.id}`);
   const output = withMemoryRun(probe, record);
   const { profiles, kept } = rejudgeProfiles(record, output, options.host);
   const { reasons, owes: runs } = runsOwed(record, output, profiles);
@@ -205,8 +208,11 @@ export function rejudgeWithOutput(record: QualificationRecord, probe: ProbeOutpu
   const a = record.adapter;
   const adapterTaken = a?.versions === undefined || a.measuredAt === undefined ? {} : { adapter: { versions: a.versions, measuredAt: a.measuredAt } };
   const { rejudged: prior, ...rest } = record;
+  // a record from before the crash block gains it here, since the store takes no crash verdict without one
+  const crash = record.crash ?? recordCrashOf(output);
   const next = (at: string): QualificationRecord => ({
     ...rest,
+    ...(crash === undefined ? {} : { crash }),
     verdicts: [...verdictRows(judgment), ...kept],
     tiers: tiersOf(judgment),
     cost: judgment.hosts.map((h) => ({ host: h.verdict.host, ...h.cost })),
@@ -218,7 +224,9 @@ export function rejudgeWithOutput(record: QualificationRecord, probe: ProbeOutpu
     },
   });
   const same = prior !== undefined && JSON.stringify(next(prior.at)) === JSON.stringify(record);
-  return { record: same ? record : next(options.at), owes };
+  const judged = same ? record : next(options.at);
+  ensure(judged.measurements === record.measurements && judged.tool === record.tool && judged.measuredAt === record.measuredAt, "rejudgeWithOutput: the figures, their tool and their time are the record's own");
+  return { record: judged, owes };
 }
 
 /** One record of the store judged again from its rows alone; a record whose rows lack a figure the judge needs throws, naming it. */
@@ -270,6 +278,10 @@ function pluginWithVerdict(plugin: SyncPlugin, v: RecordVerdict, run?: RunBlock)
   return judged.pin === undefined || step === undefined ? judged : { ...judged, pin: pinAfterPool(judged.pin, step)! };
 }
 
+/**
+ * {@link pluginWithVerdict} without the pool word: the outcome, the code and the pin's word the record's verdict gives.
+ * PRE: none (a plugin with no pin stays without one). POST: none (the shape is the type's).
+ */
 function pluginWithVerdictOnly(plugin: SyncPlugin, v: RecordVerdict, run?: RunBlock): SyncPlugin {
   const { pin, code: _code, ...rest } = plugin;
   const word = v.measured ? pinVerdictOf(v.rating as SuitabilityRating, v.reasons) : undefined;
@@ -277,7 +289,7 @@ function pluginWithVerdictOnly(plugin: SyncPlugin, v: RecordVerdict, run?: RunBl
   // the steps keeps its word until a completion has run it.
   if (word === "isolated" && run !== undefined) {
     const step = run.steps.find((s) => s.step === RUN_STEP.isolated);
-    const kept = pinAfterStep(pin, step ?? { step: RUN_STEP.isolated, result: ISOLATED_RESULT.notRun });
+    const kept = pinAfterStep(pin, step ?? { step: RUN_STEP.isolated, result: ISOLATED_RESULT.notRun }, false);
     const refused = step?.result === ISOLATED_RESULT.refused;
     return { ...rest, outcome: refused ? "refused" : outcomeOfVerdict(v), ...(refused && step.code !== undefined ? { code: step.code } : v.deciding === undefined ? {} : { code: v.deciding }), ...(kept === undefined ? {} : { pin: kept }) };
   }

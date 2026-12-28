@@ -33,6 +33,8 @@ import sys
 from urllib.parse import unquote, urlparse
 
 import descriptors as desc
+from _declarations import MEASURE_BASE_RATE
+from lv2_ports import LV2_SAMPLE_RATE, start_value, values_at_rate
 from lv2_presets import read_presets
 
 LV2 = "http://lv2plug.in/ns/lv2core#"
@@ -189,6 +191,10 @@ class Scanner:
     refusals = ()  # (uri, code, problem, args) of each plugin the last `descriptors` refused
 
     def __init__(self):
+        """The world of every bundle on LV2_PATH, and the words its ports are asked with.
+
+        PRE: none.
+        POST: a node for every property a port is asked for, lv2:sampleRate among them."""
         # lilv is imported here, not at module load: the owner mapping and the pure helpers
         # (test_scan.py) run on a host without the bindings, the way benchmark.py's worker does.
         from lilv_load import load_lilv
@@ -200,7 +206,7 @@ class Scanner:
         self.u = {k: self.w.new_uri(k) for k in (
             LV2 + "AudioPort", LV2 + "ControlPort", LV2 + "CVPort",
             LV2 + "InputPort", LV2 + "OutputPort", ATOM + "AtomPort",
-            LV2 + "integer", LV2 + "toggled", LV2 + "enumeration",
+            LV2 + "integer", LV2 + "toggled", LV2 + "enumeration", LV2_SAMPLE_RATE,
             PP + "logarithmic", PP + "trigger", PP + "notOnGUI",
             UNITS + "unit", UNITS + "symbol", PATCH + "writable",
             RDFS + "label", RDFS + "range", MIDI + "MidiEvent",
@@ -209,6 +215,8 @@ class Scanner:
             LV2 + "isSideChain", LV2 + "connectionOptional", LV2 + "name", PG + "group", TIME + "Position",
             "http://www.w3.org/1999/02/22-rdf-syntax-ns#type",
         )}
+        if self.u.get(LV2_SAMPLE_RATE) is None:
+            raise AssertionError("Scanner: no node for lv2:sampleRate, its ports would be read as fractions")
 
     def is_a(self, port, uri):
         return port.is_a(self.u[uri])
@@ -248,18 +256,39 @@ class Scanner:
         out.sort(key=lambda s: s["value"])
         return out
 
+    def port_range(self, port):
+        """`(default, minimum, maximum)` of a control port as values, None where none is stated. A port with
+        lv2:sampleRate states fractions of the rate: they are written as the values they have at MEASURE_BASE_RATE, the
+        rate a plugin is measured at.
+
+        PRE: `port` answers `get_range` (a lilv port; anything else raises TypeError).
+        POST: three entries, each a number or None."""
+        if not callable(getattr(port, "get_range", None)):
+            raise TypeError(f"port_range: a lilv control port, not {port!r}")
+        out = tuple(fnum(node) for node in port.get_range())
+        if self.has(port, LV2_SAMPLE_RATE):
+            out = values_at_rate(*out, MEASURE_BASE_RATE)
+        if len(out) != 3 or not all(v is None or isinstance(v, float) for v in out):
+            raise AssertionError(f"port_range: {out!r} is not a default, a minimum and a maximum")
+        return out
+
     def control_param(self, port):
-        d, mn, mx = port.get_range()
+        """An input control port as a catalog row's param.
+
+        PRE: `port` is a lilv control port (one with a range; anything else raises TypeError).
+        POST: the row has the port's symbol, and its range and default as numbers."""
+        if not callable(getattr(port, "get_range", None)):
+            raise TypeError(f"control_param: a lilv control port, not {port!r}")
+        df, mnf, mxf = self.port_range(port)
         nm = port.get_name()
         sps = self.scale_points(port)
-        mnf, mxf, df = fnum(mn), fnum(mx), fnum(d)
-        return {
+        row = {
             "kind": "control",
             "symbol": str(port.get_symbol()),
             "name": str(nm) if nm is not None else str(port.get_symbol()),
             "min": mnf if mnf is not None else 0.0,
             "max": mxf if mxf is not None else 1.0,
-            "default": df if df is not None else (mnf if mnf is not None else 0.0),
+            "default": start_value(df, mnf, mxf),
             "isInteger": self.has(port, LV2 + "integer"),
             "isToggle": self.has(port, LV2 + "toggled"),
             # Enumeration is ONLY the explicit lv2:enumeration designation. Scale
@@ -272,6 +301,9 @@ class Scanner:
             "unit": self.unit_symbol(port),
             **({"scalePoints": sps} if sps else {}),
         }
+        if not row["symbol"] or not all(isinstance(row[k], float) for k in ("min", "max", "default")):
+            raise AssertionError(f"control_param: a row with no symbol or no numbers: {row!r}")
+        return row
 
     def is_latency_port(self, port):
         """True for an output control port that reports the plugin's latency.
@@ -436,8 +468,7 @@ class Scanner:
         POST: a control with its id the port's symbol, a kind, a meaning, and its source the link at that symbol."""
         if not callable(getattr(port, "get_range", None)) or not isinstance(link, str) or not link:
             raise TypeError(f"descriptor_control: a lilv control port and a link, not {port!r}, {link!r}")
-        d, mn, mx = port.get_range()
-        mnf, mxf, df = fnum(mn), fnum(mx), fnum(d)
+        df, mnf, mxf = self.port_range(port)
         sym = str(port.get_symbol())
         nm = port.get_name()
         c = {"id": sym, "name": str(nm) if nm is not None else sym}
@@ -598,22 +629,33 @@ class Scanner:
 
     def descriptors(self, uris=None):
         """`(doc, sha256)` for every plugin `scan` would describe. A plugin refused here is kept in `self.refusals`,
-        `(uri, code, problem, args)`, and reported, never silently dropped (its catalog row says why, `describe`)."""
+        `(uri, code, problem, args)`, and reported, never silently dropped (its catalog row says why, `describe`).
+
+        PRE: `uris` is a list of uris, or None for every plugin; a string raises TypeError.
+        POST: each plugin asked for is in the answer or has a line on stderr that names it (checked)."""
+        if isinstance(uris, str):
+            raise TypeError("descriptors: a list of uris is given, not one uri")
         plugins = self.w.get_all_plugins()
-        chosen = [plugins.get_by_uri(self.w.new_uri(u)) for u in uris] if uris else list(plugins)
+        chosen = [(u, plugins.get_by_uri(self.w.new_uri(u))) for u in uris] if uris else [(None, p) for p in plugins]
         out = []
+        said = 0
         self.refusals = []
-        for p in chosen:
+        for uri, p in chosen:
             if p is None:
+                sys.stderr.write(f"not described: {uri}: lilv finds no such plugin\n")
+                said += 1
                 continue
             try:
                 out.append(self.descriptor(p))
             except desc.DescriptorRefused as e:
                 self.refusals.append((str(p.get_uri()), e.code, e.problem, e.code_args))
                 sys.stderr.write(f"descriptor refused: {p.get_uri()}: {e.code}: {e.problem}\n")
+                said += 1
             except Exception as e:  # noqa: BLE001 - one plugin's bad data never stops the scan
                 line = e.__traceback__.tb_next.tb_lineno if e.__traceback__ and e.__traceback__.tb_next else "?"
                 sys.stderr.write(f"not described: {p.get_uri()}: {type(e).__name__}: {e} (scan.py:{line})\n")
+                said += 1
+        assert len(out) + said == len(chosen), "descriptors: POST: a plugin asked for is described or said"
         return out
 
     def plugin_version(self, plugin):

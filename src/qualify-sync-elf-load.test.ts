@@ -14,7 +14,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterAll, describe, expect, it, type TestContext } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
 
 import { storedFixture, writeFakeClap, FIXTURE_CLAP_ID } from "./distributed-records.support.js";
 import { DESCRIBE_STAND_IN } from "./describe-stand-in.support.js";
@@ -22,44 +22,16 @@ import { splitPathFlags } from "./hostd-search-path.support.js";
 import type { QualificationRecord } from "./qualification-record.js";
 import { QualificationStore, shadowKeyOf, type StoredRecord, type StoreRun } from "./qualification-store.js";
 import { digestFiles, parseSyncArgs, pruneStale, recordedAsIs, requalifyQueue, resolveSyncSettings, runSync, summaryLine, type SyncEntry, type SyncItem, type SyncSettings, type SyncState } from "./qualify-sync.js";
+import { migratedFrom } from "./elf-migration.js";
+import { PIN_DIGEST, elf, needsPinDigest } from "./elf.support.js";
 import { fakeStore, type FakeStore } from "./store-fake.support.js";
 import { CLAP_PREFIX, clapAddress, clapAddressParts } from "./hosting-suitability.js";
 
 const PKG = join(dirname(fileURLToPath(import.meta.url)), "..");
-const PIN_DIGEST = join(PKG, "native", "build", "pin_digest");
 const scratch = mkdtempSync(join(tmpdir(), "elf-load-"));
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 
 const CLASS = "test-class";
-
-function needsPinDigest(ctx: TestContext): void {
-  if (existsSync(PIN_DIGEST)) return;
-  if (process.env["CI"]) throw new Error("native/build/pin_digest is missing: CI builds it with make -C native deps all");
-  ctx.skip("native/build/pin_digest is missing: make -C native pin_digest");
-}
-
-/** A minimal ELF64 shared object: the header, one PT_LOAD program header covering itself and `code`, then `debug`, which no segment maps. */
-function elf(code: string, debug = ""): Buffer {
-  const body = Buffer.from(code);
-  const h = Buffer.alloc(64);
-  h.set([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1]);
-  h.writeUInt16LE(3, 16); // ET_DYN
-  h.writeUInt16LE(62, 18); // x86-64
-  h.writeUInt32LE(1, 20);
-  h.writeBigUInt64LE(64n, 32); // e_phoff
-  h.writeUInt16LE(64, 52);
-  h.writeUInt16LE(56, 54); // e_phentsize
-  h.writeUInt16LE(1, 56); // e_phnum
-  h.writeUInt16LE(64, 58);
-  const ph = Buffer.alloc(56);
-  ph.writeUInt32LE(1, 0); // PT_LOAD
-  ph.writeUInt32LE(5, 4); // R+X
-  const loaded = BigInt(64 + 56 + body.length);
-  ph.writeBigUInt64LE(loaded, 32); // p_filesz
-  ph.writeBigUInt64LE(loaded, 40); // p_memsz
-  ph.writeBigUInt64LE(0x1000n, 48);
-  return Buffer.concat([h, ph, body, Buffer.from(debug)]);
-}
 
 const pin = (path: string, args: string[] = []): string => execFileSync(PIN_DIGEST, [...args, path], { encoding: "utf8" }).split(" ")[0]!;
 const elfLoad = (path: string): string => pin(path);
@@ -243,6 +215,19 @@ describe("a record of whole files' digests, carried over to elf-load/1 (#224)", 
     expect(pruneStale(m.settings, store, state, state)).toHaveLength(1);
     expect(fake.user().map((u) => u.sha256)).not.toContain(stranger.sha256);
     expect(fake.user()).toHaveLength(2);
+  });
+
+  it("the row a record was carried over from is known by its measurement, whatever the record's other files are", () => {
+    const clap = join(scratch, "from", "plate.clap");
+    writeFakeClap(clap, "loaded code F\n");
+    const old = storedFixture(clap, { layer: "user", hostClass: CLASS }).record;
+    const { path } = old.binary;
+    const kept: QualificationRecord = { ...old, binary: { ...old.binary, sha256: "e".repeat(64), files: [{ path, sha256: "e".repeat(64), scheme: "elf-load/1" }, { path: "other.ttl", sha256: "f".repeat(64) }] } };
+    expect(migratedFrom(old, kept)).toBe(true);
+    expect(migratedFrom(kept, old), "the other way round").toBe(false);
+    expect(migratedFrom(old, old), "never carried over").toBe(false);
+    expect(migratedFrom({ ...old, probe: { ...old.probe, sha256: "0".repeat(64) } }, kept), "another measurement").toBe(false);
+    expect(() => migratedFrom(old, { ...kept, binary: { ...kept.binary, files: undefined as never } })).toThrow(/^migratedFrom: /);
   });
 });
 

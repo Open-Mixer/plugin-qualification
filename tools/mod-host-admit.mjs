@@ -32,8 +32,10 @@ const NOTE_FIRST = 36; // the same keys as native/isolated-signal.c plays
 const NOTE_COUNT = 30;
 const NOTE_VELOCITY = 100;
 const ADAPTER = "omx-clap-host";
+// the adapter takes the format in front of the uri, and one uri may begin with that word itself (lv2://host/x)
+const lv2Address = `lv2:${uri}`;
 const COMMANDS = [
-  ["add", `add ${uri} ${INSTANCE}`],
+  ["add", `add ${bin === ADAPTER ? lv2Address : uri} ${INSTANCE}`],
   ["remove", `remove ${INSTANCE}`],
 ];
 
@@ -51,11 +53,16 @@ host.on("exit", (code, signal) => {
 });
 const spawnFailed = new Promise((resolve) => host.on("error", (e) => resolve(e.code)));
 
-// the LV2 class says it is an instrument; the note port and the audio input say nothing, a synth can have both, an effect
-// can have both. omx-clap-scan comes with omx-clap-host: without an answer from it this is not known to be an instrument
+/**
+ * the LV2 class says it is an instrument; the note port and the audio input say nothing, a synth can have both, an effect
+ * can have both. omx-clap-scan comes with omx-clap-host: without an answer from it this is not known to be an instrument
+ * PRE: none (a scan that is not there answers no). POST: true only when the scan's rdf:type says so.
+ */
 function isInstrument() {
-  const r = spawnSync("omx-clap-scan", ["--fields", `lv2:${uri}`], { encoding: "utf8", timeout: STEP_MS });
-  return r.status === 0 && /^plugin\trdf:type\tlv2:InstrumentPlugin$/m.test(r.stdout);
+  const r = spawnSync("omx-clap-scan", ["--fields", lv2Address], { encoding: "utf8", timeout: STEP_MS });
+  const said = r.status === 0 && /^plugin\trdf:type\tlv2:InstrumentPlugin$/m.test(r.stdout);
+  ensure(!said || r.stdout.includes("lv2:InstrumentPlugin"), "isInstrument: the scan names the class");
+  return said;
 }
 
 // the JACK output ports of the instance, from audio_ports's reply: resp 0 [dry] in:... out:main:1:2:stereo:"out":out_1,out_2

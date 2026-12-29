@@ -37,6 +37,9 @@ import type { QualificationStore, ShadowKey } from "./qualification-store.js";
 /** The steps of a pass, in the order they run. */
 export const RUN_STEP = { scan: "scan", describe: "describe", probe: "probe", rtSafety: "rt-safety", isolated: "isolated", slowLoad: "slow-load" } as const;
 
+/** The results of the steps every record has (`baseSteps`); the words of QUALIFICATION_STEP_RESULTS the store checks. */
+export const BASE_STEP_RESULT = { ok: "ok", failed: "failed", notMeasured: "not-measured", unsafe: "unsafe", safe: "safe" } as const;
+
 /** How the slow-load step ended (qualify-sync.ts `measuredPass`): the plugin instantiated under the longer clock, or timed out under it too. */
 export const SLOW_LOAD_RESULT = { instantiated: "instantiated", timedOut: "timed-out" } as const;
 
@@ -263,17 +266,23 @@ export function missingSteps(record: QualificationRecord): readonly string[] {
   return stepsCalledFor(record).filter((s) => !had.has(s));
 }
 
-/** The steps every record has by the time it is written, from what it says of them. Pure. */
+/**
+ * The steps every record has by the time it is written, from what it says of them. Pure.
+ * PRE: none (a typed record; `describeProblem`, when given, is the problem the description met).
+ * POST: scan, describe and probe, and rt-safety when the probe was ok; every result a word of BASE_STEP_RESULT or the probe's outcome.
+ */
 export function baseSteps(record: QualificationRecord, describeProblem?: string): RunStep[] {
   const measured = record.measurements.grid.some((p) => p.rtSafety !== undefined);
-  return [
-    { step: RUN_STEP.scan, result: "ok" },
-    describeProblem === undefined ? { step: RUN_STEP.describe, result: "ok" } : { step: RUN_STEP.describe, result: "failed", detail: describeProblem },
+  const steps: RunStep[] = [
+    { step: RUN_STEP.scan, result: BASE_STEP_RESULT.ok },
+    describeProblem === undefined ? { step: RUN_STEP.describe, result: BASE_STEP_RESULT.ok } : { step: RUN_STEP.describe, result: BASE_STEP_RESULT.failed, detail: describeProblem },
     { step: RUN_STEP.probe, result: record.probe.outcome },
     ...(record.probe.outcome === probeOk()
-      ? [{ step: RUN_STEP.rtSafety, result: !measured ? "not-measured" : record.verdicts.some((v) => v.rating === "conditional") ? "unsafe" : "safe" }]
+      ? [{ step: RUN_STEP.rtSafety, result: !measured ? BASE_STEP_RESULT.notMeasured : record.verdicts.some((v) => v.rating === "conditional") ? BASE_STEP_RESULT.unsafe : BASE_STEP_RESULT.safe }]
       : []),
   ];
+  ensure(steps.length >= 3 && steps[0]!.step === RUN_STEP.scan && steps[2]!.step === RUN_STEP.probe, "baseSteps: POST scan, describe and probe lead the steps");
+  return steps;
 }
 
 /** How long the sine plays, and what a step may take beyond it: the host's start and its answers. */

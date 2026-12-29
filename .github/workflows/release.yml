@@ -364,7 +364,11 @@ jobs:
   pack:
     name: pnpm pack
     needs: matrix
-    if: ${{ needs.matrix.outputs.deps-release == '' }}
+    # the tarball is attached to a release on a tag and nowhere else, and it reads the channel, which a push to devel does
+    # not serve what devel needs (omx-clap-contract 0.42.2 from staging where 0.43.0 was needed, run 52323717656, and on
+    # 25 December): the push is the sync of devel with the forge, and the whole matrix and GitHub's checks belong to a
+    # production release. A dispatch and a tag keep it
+    if: ${{ needs.matrix.outputs.deps-release == '' && !(github.event_name == 'push' && github.ref == 'refs/heads/devel') }}
     runs-on: ubuntu-latest
     permissions:
       contents: read

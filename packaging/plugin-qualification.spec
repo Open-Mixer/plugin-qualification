@@ -3,7 +3,7 @@
 # the commands and their directories keep the tool's name
 %global tool plugin-qualify
 Name: plugin-qualification
-Version:        0.28.0
+Version:        0.28.1
 Release: %{?omx_build}%{!?omx_build:1}%{?dist}
 License: GPL-3.0-or-later
 Summary: Find out whether an audio plugin is safe to run in a live mixing console
@@ -332,6 +332,11 @@ the English source sentence.
 # END langpacks
 
 %changelog
+* Mon Dec 28 2026 Pau Aliagas <linuxnow@gmail.com> - 0.28.1-1
+- A plugin that times out while loading is recorded in the store: the domain
+  (0.4.1) holds every step and result the program writes, so plugin-qualify-
+  sync no longer ends failed for it.
+
 * Mon Dec 28 2026 Pau Aliagas <linuxnow@gmail.com> - 0.28.0-1
 - A plugin that was refused can be measured again: the trial measures cost
   with the controls at rest and runs a daemon of its own, which does not

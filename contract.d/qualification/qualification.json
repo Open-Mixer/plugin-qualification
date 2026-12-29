@@ -4,7 +4,7 @@
   "x-omx-contract": "0.23",
   "info": {
     "title": "What a qualification measures and records",
-    "version": "0.4.0",
+    "version": "0.4.1",
     "x-owner": "plugin-qualification",
     "x-stability": "experimental",
     "x-requires": [
@@ -1196,6 +1196,13 @@
             "description": "Run the plugin on the console's worker pool.",
             "x-code": 5,
             "x-text": "Run the plugin on the console's worker pool."
+          },
+          {
+            "const": "slow-load",
+            "title": "slowLoad",
+            "description": "Run the plugin once more under a longer clock, after every cell timed out before it was loaded.",
+            "x-code": 6,
+            "x-text": "The plugin was run again with a longer clock, after every cell ran out of time before loading it."
           }
         ]
       },
@@ -1265,6 +1272,34 @@
             "description": "The pool step measured the plugin faster and safe with the CLAP thread pool on: its worker gets the pool.",
             "x-code": 8,
             "x-text": "The plugin is faster and safe with the thread pool, and its worker gets it."
+          },
+          {
+            "const": "failed",
+            "title": "failed",
+            "description": "The step ended without an answer: the description of the plugin's ports could not be made.",
+            "x-code": 9,
+            "x-text": "The step ended without an answer."
+          },
+          {
+            "const": "not-measured",
+            "title": "notMeasured",
+            "description": "The step had nothing to check: no cell of the grid measured the audio thread.",
+            "x-code": 10,
+            "x-text": "The step had nothing to check."
+          },
+          {
+            "const": "instantiated",
+            "title": "instantiated",
+            "description": "The plugin instantiated under the longer clock of the slow-load step.",
+            "x-code": 11,
+            "x-text": "The plugin loaded under the longer clock."
+          },
+          {
+            "const": "timed-out",
+            "title": "timedOut",
+            "description": "The plugin timed out under the longer clock of the slow-load step too.",
+            "x-code": 12,
+            "x-text": "The plugin ran out of time under the longer clock too."
           }
         ]
       },

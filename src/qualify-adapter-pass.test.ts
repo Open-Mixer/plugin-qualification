@@ -327,14 +327,24 @@ function admit(behaviour: Parameters<typeof fakeHost>[0], env: Record<string, st
   return { run: JSON.parse(r.stdout) as ModHostRun, ms: Date.now() - started, dir: host.dir };
 }
 
+/** Whether the process still runs: one that has ended and waits for its parent does not. */
+function runs(pid: number): boolean {
+  try {
+    return !/\) Z/.test(readFileSync(`/proc/${String(pid)}/stat`, "utf8"));
+  } catch {
+    return false;
+  }
+}
+
 describe("the admission tool under an adapter-only pass's limits", () => {
-  it("a host that does not answer gets the budget it was given, is recorded, and is gone afterwards", () => {
+  it("a host that does not answer gets the budget it was given, is recorded, and is gone afterwards", async () => {
     const { run, ms, dir } = admit("hangs", { OMX_ADMIT_STEP_MS: "700" });
     expect(run.steps).toEqual([{ cmd: "add" }]);
     expect(classifyProtocolRun("omx-clap-host", run)).toMatchObject({ measured: true, admitted: false, code: "omx-clap-host.no-answer" });
     expect(ms).toBeLessThan(5000);
     const { pid } = JSON.parse(readFileSync(join(dir, "started"), "utf8")) as { pid: number };
-    expect(existsSync(`/proc/${String(pid)}`) && !/\) Z/.test(readFileSync(`/proc/${String(pid)}/stat`, "utf8"))).toBe(false);
+    // the kill is sent before the tool answers; the kernel ends the process a moment later
+    await expect.poll(() => runs(pid), { timeout: 2000 }).toBe(false);
   }, 20000);
 
   it("a host that crashes on the plugin is recorded with the signal", () => {

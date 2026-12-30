@@ -13,7 +13,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 
-import { SLOW_LOAD_FACTOR, parseSyncArgs, resolveSyncSettings, runSync, timedOutLoading, type SyncState } from "./qualify-sync.js";
+import { IDLE_FALLBACK_TIMEOUT, SLOW_LOAD_FACTOR, parseSyncArgs, resolveSyncSettings, runSync, timedOutLoading, type SyncState } from "./qualify-sync.js";
 import { splitPathFlags } from "./hostd-search-path.support.js";
 import { QualificationStore } from "./qualification-store.js";
 import { fakeStore } from "./store-fake.support.js";
@@ -197,5 +197,23 @@ describe("the slow-load run", () => {
     expect(timedOutLoading([{ judgment: { output: timedOut.output }, instantiated: true }])).toBe(false);
     expect(timedOutLoading([{ judgment: { output: timedOut.output }, instantiated: false }])).toBe(true);
     expect(timedOutLoading([{ judgment: { output: timedOut.output }, instantiated: false }, { judgment: { output: timedOut.output }, instantiated: true }])).toBe(false);
+  });
+});
+
+describe("a probe that runs out of time on the spool's idle fallback (one cpu, the audio cpus not known) is recorded as nothing", () => {
+  it("on the fallback the plugin is unmeasured by the machine, no slow-load run is made and no record is put; off it the same timeout is a probe.timeout record", async () => {
+    const on = machine("fallback-on", "hangs");
+    if (!on.settings.ok) throw new Error(on.settings.error);
+    const lines: string[] = [];
+    const summary = await runSync(on.settings.settings, { idleFallback: true, qualificationStore: store(), env: on.env, log: (l) => lines.push(l) });
+    expect(summary?.machineFailure, lines.join("\n")).toBe(IDLE_FALLBACK_TIMEOUT);
+    expect(fake.user()).toEqual([]);
+    expect(runs(on.calls).every((x) => x.wall === BUDGET_S)).toBe(true); // no longer clock: the cpu is slow, the plugin is not on trial
+    // the control: the same runner, off the fallback, files the timeout as the plugin's record
+    const off = machine("fallback-off", "hangs");
+    if (!off.settings.ok) throw new Error(off.settings.error);
+    const control = await runSync(off.settings.settings, { qualificationStore: store(), env: off.env, log: () => {} });
+    expect(control?.machineFailure).toBeUndefined();
+    expect(fake.user().length).toBeGreaterThan(0);
   });
 });

@@ -1,2 +1,4 @@
 # published from a git tag, not uploaded to Debian: no bug to close
 plugin-qualification: initial-upload-closes-no-bugs
+# the system runner starts, stops and restarts with the system's plugin-hostd, and never where that service is not enabled
+plugin-qualification: systemd-service-file-refers-to-unusual-wantedby-target plugin-hostd.service [usr/lib/systemd/system/plugin-qualify-spool-system.service]

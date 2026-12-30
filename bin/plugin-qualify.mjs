@@ -36,6 +36,7 @@ import {
   EXIT_CODE,
   clapLoader,
   clapPinEntries,
+  clapVersionReader,
   judgeExitCode,
   judgedLayerHelpText,
   judgedLayerOf,
@@ -325,9 +326,10 @@ const pass = qualifyTargets(plugins, {
   profiles: profiles.profiles,
 });
 for (const f of pass.failures) process.stderr.write(`plugin-qualify: ${f.uri}: ${f.problem}\n`);
+const statedVersion = clapVersionReader(process.env, (l) => process.stderr.write(`plugin-qualify: ${l}\n`));
 if (parsed.args.out !== undefined) {
   for (const run of mergeRunsByRecord(pass.runs)) {
-    const w = writeQualification(parsed.args.out, run.bytes, run.judgment, [], run.stderr);
+    const w = writeQualification(parsed.args.out, run.bytes, run.judgment, [], run.stderr, statedVersion(run.judgment.output));
     for (const p of w.stderrPaths) process.stderr.write(`plugin-qualify: stderr ${p}\n`);
     process.stderr.write(`plugin-qualify: record ${w.recordPath}\n`);
   }
@@ -335,7 +337,7 @@ if (parsed.args.out !== undefined) {
 if (parsed.args.pins !== undefined) writePins(parsed.args.pins, pinsFile(clapPinEntries(pass.documents, profiles.profiles[0].id)));
 process.stdout.write(
   parsed.args.format === "json"
-    ? `${JSON.stringify(pass.runs.map((r) => qualificationRecordOf(r.bytes, r.judgment)), null, 2)}\n`
+    ? `${JSON.stringify(pass.runs.map((r) => qualificationRecordOf(r.bytes, r.judgment, statedVersion(r.judgment.output))), null, 2)}\n`
     : textTable(pass.verdicts),
 );
 process.exit(exitCodeFor(pass.verdicts));

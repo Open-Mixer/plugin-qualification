@@ -713,8 +713,8 @@ with -509. The verdict is the first `--host-profile`'s. A run that took no pin l
 
 ### Qualifying every plugin on a machine
 
-`plugin-qualify-sync` qualifies every plugin installed on the machine, and again each one whose files
-change, and puts each record in the qualification store. plugin-hostd reads every pin and verdict from that store
+`plugin-qualify-sync` qualifies every plugin installed on the machine, and again each one whose version
+is new or not known, and puts each record in the qualification store. plugin-hostd reads every pin and verdict from that store
 (plugin-hostd's spec of 2026-11-28, the pins from the store), so the daemon runs in its default mode (`require_pins 1`)
 and chains any plugin that qualified, the image's own and any installed later, with no pin file and nothing in its
 settings; a record the sync writes while the daemon runs is read at the daemon's next `add` or plan.
@@ -722,7 +722,8 @@ settings; a record the sync writes while the daemon runs is read at the daemon's
 The package ships it as a service that runs five minutes after boot, five minutes after the package's own install (no
 reboot is needed), and whenever a plugin directory changes, once the directory has been quiet for a minute. A run
 finds every `.clap` under the CLAP directories and every plugin of every bundle under the LV2 ones, and hashes each
-one's files as plugin-hostd does for a pin. A plugin whose files hash as recorded is skipped. A new or changed one
+one's files as plugin-hostd does for a pin. A plugin whose files hash as recorded is skipped, and a rebuild of
+a version the store has a record of keeps that record ("The same version, rebuilt" below). A new plugin or version
 gets the quick qualification through the probe runner, on the grid `grid` names (see "The measurement grid"): its pin,
 the RT-safety sweep, cost and latency, its qualification record and its descriptor. The soak is not part of it, and
 every record it writes says so in `notMeasured` (`hosting.stability.unsoaked`).
@@ -762,7 +763,7 @@ The settings are `/etc/omx/qualify.conf`, one `key value` per line, and each is 
 | `cells_per_plugin_budget` | `0`, every cell of the grid |
 | `memory_limit` | half of the machine's RAM (`off` for none) |
 | `memory_notes` | `16`: the notes an instrument with no declared capacity holds in a `--memory-only` run |
-| `audio_cpus` | none: `plugin-qualify-spool`'s audio cpus on a host with no console (a cpu list, `1-3`, as plugin-hostd's `audio_cores`); the console's answer wins, and with neither a quick check waits |
+| `audio_cpus` | none: `plugin-qualify-spool`'s audio cpus on a host with no console (a cpu list, `1-3`, as plugin-hostd's `audio_cores`); the console's answer wins; left empty, the runner derives them (isolated cpus, the pinned threads of the sound server and plugin-hostd), and when nothing shows a quick check runs at idle priority on one cpu |
 | `host_class` | the board's own, from the device tree (`rpi5`), else `x86-64` on an x86_64 machine; none elsewhere, and the run is refused until one is named |
 
 Those are the service's (`--system`); run by a user, the files go under `$XDG_STATE_HOME/omx`.
@@ -778,9 +779,21 @@ settings file makes them agree exactly, since the file is over the environment. 
 Every run starts by bringing each pin's files up to the ones `plugin-hostd --pin-files` names, measuring nothing: a pin
 written before 0.17.3 lacks the preset files an LV2's manifest names, which plugin-hostd 0.15.0 also checks, and its add
 answers -509 until then. The new list replaces the old one when no file both lists hold changed its hash and it still
-holds the plugin's binary, so the verdict stands; a changed file is measured again by the run. The plugin's record in the
-store takes the same list, since plugin-hostd finds a record by the exact files it loads. `--refresh-pins` does only that,
+holds the plugin's binary, so the verdict stands; a pin with a changed file waits for the run, which keeps the record of
+the same version or measures the plugin. The plugin's record in the store takes the same list, since plugin-hostd finds a record by the exact files it loads. `--refresh-pins` does only that,
 in the state and the store, measuring nothing (plugin-qualification#239).
+
+`--fill-versions` puts the tested version in the CLAP records that have none, those written before a new record took it
+from the plugin's descriptor (plugin-qualification#155). A new record takes it only when the bytes measured are those
+scanned: a file replaced in between has a record with no version. The option measures nothing and writes only the layer the sync writes, never a
+shipped record. A version is filled only when something of the record's own bytes states it: an installed `.clap` whose
+digest is the record's, scanned in that run, else a stored descriptor of the plugin named with that digest (the name
+carries its first 12 digits, and the descriptor holds no more of it). Two descriptors that state different versions, a
+plugin that states none and a record nothing is found for stay not known; each is named, and the summary counts them:
+
+```
+versions filled 12, known 3, not known 1, refused 0
+```
 
 An LV2 plugin that hosts now load from another bundle with the same binary (a bundle written beside the installed one that
 states its TTL again) keeps its verdict: its pin and its record take the new bundle's files in the run that sees it, and the
@@ -977,13 +990,32 @@ stored: <uri>: its file/1 digests are the installed files'; recorded as elf-load
 ```
 
 and counts it in the summary (`recorded as elf-load/1 N`, beside `distributed`). A later run finds the `elf-load/1`
-record and takes it directly, putting nothing. A record whose files are other bytes is not carried over: the plugin is measured.
+record and takes it directly, putting nothing. A record whose files are other bytes is not carried over.
 
-A plugin with a stored record whose files differ is measured as before, and the run says
-`stored: <uri>: binary differs`; one with no stored record is measured without a word, and so is every plugin when the
-store holds no record at all. The summary counts the plugins taken from the store, `distributed N`, apart from the ones
+**The same version, rebuilt.** A plugin whose files are in no record, but whose version is that of a record the store
+holds, keeps that record and is not measured: a rebuild or another package of one version is the same plugin. The run says
+
+```
+stored: <uri>: no record of these files; the record of the same version <version> stands (<key>, measured <time>)
+```
+
+- Two versions are the same when their texts are equal and are more than zeros and dots: `0.0` and `0.0.0` say nothing
+  about a build. A CLAP plugin's version is its descriptor's, an LV2 plugin's its `minorVersion.microVersion`, both stated.
+  The record has to state it too. plugin-hostd reads versions by the same rule.
+- Of several records of that version, for this machine's host class and host, the one measured last decides, a crash or a
+  refusal included; of two of one time, the worse. If that record does not serve this machine (a cell, a step or a rule it
+  lacks), or gives plugin-hostd no pin (an unpinnable binary, no layout) or no word on running alone (that run was never
+  made, and the record does not refuse the plugin already), the plugin is measured: plugin-hostd could take nothing from it.
+- Every plugin of a `.clap` must have such a record, else the file is measured.
+- The older record is left as it is, and the state names it with the files installed now, so the next run skips the plugin.
+
+A new version, or one that is not known, is measured, alone, and is in the re-qualify queue until then. A change of our
+host, plugin-hostd, ages no record: the plugin is qualified, not the host.
+
+For a stored record whose files differ the run says `stored: <uri>: binary differs`; a plugin with no stored record is
+measured without a word, and so is every plugin when the store holds no record at all. The summary counts the plugins taken from the store, `distributed N`, apart from the ones
 measured and skipped. A later run treats a taken plugin like one it measured: skipped while its files are unchanged,
-measured when they change. `--force` measures everything and takes no stored record; `--no-distributed` keeps the store's
+asked about again when they change. `--force` measures everything and takes no stored record; `--no-distributed` keeps the store's
 records out of a run.
 
 A plugin with a record of this machine's own, measured here or taken from an earlier set, is compared once a run with the

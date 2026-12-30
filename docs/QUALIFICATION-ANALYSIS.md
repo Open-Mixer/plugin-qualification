@@ -96,8 +96,9 @@ find public documentation of other checks MOD runs before publishing a plugin, s
    states, pinning) recorded, so a figure from a laptop is never mistaken for one from a Pi.
 4. **A verdict is a placement.** `suitable`, `conditional`, `unsuitable` become `in-process`, `isolated`,
    `refused` for plugin-hostd, so a plugin with a caution still runs, alone, instead of being dropped.
-5. **Records are bound to bytes.** Every record carries the SHA-256 of every file the host loads; plugin-hostd
-   checks them before a worker sees the plugin. An upgraded or rebuilt plugin is unqualified until measured.
+5. **Records name their bytes and their version.** Every record carries the SHA-256 of every file the host loads and
+   the version the plugin states. A rebuilt plugin of the same version keeps its older record; a new version is
+   unqualified until it is measured, alone. A change of our host ages no record: the plugin is qualified, not the host.
 6. **It runs the plugin under other real hosts** (jalv, mod-host, our own isolated host) and can compare hosts on
    the same plugin with the same checks (`plugin-qualify compare`).
 7. **It covers a whole machine and keeps covering it.** `plugin-qualify-sync` qualifies every installed plugin and

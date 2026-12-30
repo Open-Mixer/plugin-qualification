@@ -17,13 +17,14 @@ override_dh_auto_install:
 	PREFIX=/usr packaging/build.sh $(CURDIR)/debian/plugin-qualification /usr/lib
 	$(MAKE) -C native install DESTDIR=$(CURDIR)/debian/plugin-qualification LIBEXECDIR=/usr/lib/plugin-qualify
 	install -D -m 0755 packaging/systemd/plugin-qualify-sync-generator $(CURDIR)/debian/plugin-qualification/usr/lib/systemd/system-generators/plugin-qualify-sync-generator
+	install -D -m 0755 packaging/enable-system-runner.sh $(CURDIR)/debian/plugin-qualification/usr/lib/plugin-qualify/enable-system-runner
 	install -D -m 0755 packaging/trigger-scan.sh $(CURDIR)/debian/plugin-qualification/usr/lib/plugin-qualify/trigger-scan
 	install -D -m 0644 packaging/systemd/plugin-qualify.tmpfiles.conf $(CURDIR)/debian/plugin-qualification/usr/lib/tmpfiles.d/plugin-qualify.conf
 	install -D -m 0644 packaging/systemd/80-plugin-qualify.preset $(CURDIR)/debian/plugin-qualification/usr/lib/systemd/system-preset/80-plugin-qualify.preset
 	# the quick-check runner (plugin-qualification#221), a user service: postinst enables it for every user
 	install -D -m 0644 packaging/systemd/plugin-qualify-spool.service $(CURDIR)/debian/plugin-qualification/usr/lib/systemd/user/plugin-qualify-spool.service
 	install -D -m 0644 packaging/systemd/80-plugin-qualify-user.preset $(CURDIR)/debian/plugin-qualification/usr/lib/systemd/user-preset/80-plugin-qualify.preset
-	# the same runner as a system service (#241): installed, not enabled, for a host whose audio runs as a system service
+	# the same runner as a system service (#241): enabled once by postinst (enable-system-runner), wanted by plugin-hostd.service, so it runs where the system plugin-hostd runs
 	install -D -m 0644 packaging/systemd/plugin-qualify-spool-system.service $(CURDIR)/debian/plugin-qualification/usr/lib/systemd/system/plugin-qualify-spool-system.service
 	# the catalogs are the language packs' (debian/plugin-qualification-l10n-<lang>.install takes them from debian/tmp); the
 	# installed module carries none

@@ -1,13 +1,14 @@
 .TH PLUGIN-QUALIFY-SYNC 1 "October 2026" "plugin-qualify" "User Commands"
 .SH NAME
-plugin-qualify-sync \- qualify every plugin on the machine once, and again when its files change
+plugin-qualify-sync \- qualify every plugin on the machine once, and again when its version is new or not known
 .SH SYNOPSIS
 .B plugin-qualify-sync
-[\fB\-\-system\fR] [\fB\-\-force\fR] [\fB\-\-rejudge\fR | \fB\-\-memory\-only\fR | \fB\-\-adapter\-only\fR] [\fB\-\-quiet\-machine\fR] [\fB\-\-queue\fR] [\fB\-\-no\-distributed\fR] [\fB\-\-config\fR \fIfile\fR] [\fB\-\-\fIsetting\fR \fIvalue\fR]...
+[\fB\-\-system\fR] [\fB\-\-force\fR] [\fB\-\-rejudge\fR | \fB\-\-memory\-only\fR | \fB\-\-adapter\-only\fR] [\fB\-\-quiet\-machine\fR] [\fB\-\-queue\fR] [\fB\-\-fill\-versions\fR] [\fB\-\-no\-distributed\fR] [\fB\-\-config\fR \fIfile\fR] [\fB\-\-\fIsetting\fR \fIvalue\fR]...
 .SH DESCRIPTION
-Finds every CLAP and LV2 plugin on the search paths and gives each new or changed one the quick
+Finds every CLAP and LV2 plugin on the search paths and gives each new plugin, and each new version of one, the quick
 qualification: its pin, the real-time safety sweep, cost and latency, and its descriptor. A plugin whose
-files hash as they did when it was qualified is skipped. The soak is not part of it, and each record says so.
+files hash as they did when it was qualified is skipped. One whose files are other ones but whose version is that of a
+record in the store, a rebuild, keeps that record. The soak is not part of it, and each record says so.
 .PP
 Each plugin runs in processes of its own under a wall clock (\fBbudget_s\fR). One that crashes, hangs or is
 refused is recorded as such, and the run goes on to the next. Each record is put in the qualification store,
@@ -25,7 +26,14 @@ pin's: plugin\-db's own (its \fBpin.h\fR, through the package's \fBpin_digest\fR
 loader maps for an ELF binary (\fBelf\-load/1\fR) and of all the bytes of any other file (\fBfile/1\fR); the
 plugin is then not measured, the record is put in the scope's layer of the store
 (\fBplugin\-qualification\-db\-write\fR) and the run says \fBstored: \fIuri\fB: applied (\fIset\fB)\fR. A record whose
-files differ is ignored (\fBstored: \fIuri\fB: binary differs\fR) and the plugin is measured. The host class is
+files differ is ignored (\fBstored: \fIuri\fB: binary differs\fR).
+.PP
+When no record is of the installed files, the record of the same version that was measured last stands, a crash or a refusal
+included, and the plugin is not measured: \fBstored: \fIuri\fB: no record of these files; the record of the same version
+\fIversion\fB stands\fR. Two versions are the same when their texts are equal and are more than zeros and dots. The plugin is
+measured when its version is new or not known, when a plugin of the same \fB.clap\fR has no such record, and when that record
+does not serve this machine or gives plugin\-hostd no pin or no word on running alone (a record
+that refuses the plugin, as a crash does, needs no such word). The host class is
 \fBhost_class\fR, else the board's own from the device tree (\fBrpi5\fR on a Raspberry Pi 5), else \fBx86\-64\fR.
 .PP
 An absent base is an empty base layer: with no shipped base the store answers from the scope's own layer, and the run
@@ -40,7 +48,8 @@ A plugin the machine left unmeasured is measured again only when what it needs c
 JACK servers under /dev/shm, the PipeWire sockets in the runtime directories) and this program's version, and a later run
 measures it again only when one of them, or the plugin's files, changed; otherwise it says, in one line, how many it held.
 For an errno or a measurement that wrote no document, the next run measures it again. A run that goes round again because
-a plugin directory changed while it ran never measures a plugin it has measured already, unless that plugin's files changed.
+a plugin directory changed while it ran never measures a plugin it has measured already, unless that plugin's files changed
+and no record of its version stands.
 .PP
 After an upgrade the figures in the records are carried across and judged again rather than measured again:
 \fB\-\-rejudge\fR, \fB\-\-memory\-only\fR and \fB\-\-adapter\-only\fR below.
@@ -82,12 +91,18 @@ the figures may then vary more. It does not go with \fB\-\-under\-load\fR.
 .B \-\-queue
 Measure and write nothing. List, for this machine's class and cells, every installed plugin a run would measure rather
 than take from the records, one line each: the reason, the plugin's key and the detail, separated by tabs. The reasons are
-\fBno\-record\fR (no record of these bytes: a new plugin, or its bytes changed), \fBcell\-unmeasured\fR (records of
+\fBno\-record\fR (no record of these bytes and none of the same version that can be used: a new plugin, a new version, or a version not known), \fBcell\-unmeasured\fR (records of
 these bytes at no cell this machine runs), \fBhost\-unmeasured\fR (none judged for this host), \fBrules\-newer\fR (a
 record from before a pass or rule of this version), \fBunmeasured\-at\-source\fR, \fBunmeasured\-here\fR and
 \fBfile\-unreadable\fR. A plugin whose record stands is not listed.
 One whose shipped record was measured later than this machine's is named as taken again and not listed: the next run
 takes that record and measures nothing.
+.TP
+.B \-\-fill\-versions
+Measure nothing. Put the version in each CLAP record of the layer the sync writes that has none, where something of the
+record's own bytes states it: an installed \fB.clap\fR with the record's digest, else a stored descriptor named with it. A
+version nothing states stays not known; each such record is named, and the summary counts them. It goes with no option that
+measures or lists.
 .TP
 .B \-\-no\-distributed
 Take no stored record.
@@ -115,8 +130,8 @@ place (an upgrade). A plugin from a package is still caught at once, by the dist
 over the standard folders; an unpackaged bundle replaced in place in an extra folder is caught at the next run
 of plugin-qualify-sync.timer, at most about 15 minutes after the change.
 .SH EXIT STATUS
-0 the run went through, whatever the verdicts; 1 every plugin it measured was left unmeasured by the machine, or the
-store's writer refused a record (each refused record is named and skipped; every other record is stored and pinned);
+0 the run went through, whatever the verdicts; 1 the store's writer refused a record (each refused record is named and skipped; every other record is stored and pinned);
+70 every plugin it measured was left unmeasured by the machine (no JACK server, a file it may not read);
 2 it could not run.
 .SH SEE ALSO
 .BR plugin-qualify (1),

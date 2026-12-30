@@ -10,7 +10,8 @@
  * packaging/check-installed.sh holds the same on the installed package.
  */
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { copyFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
@@ -60,6 +61,10 @@ describe("the spool runs as a user service", () => {
     expect(unit).toMatch(/^WantedBy=default\.target$/m);
   });
 
+  it("an out-of-memory kill of one check does not stop the user runner either", () => {
+    expect(read(`packaging/systemd/${UNIT}`)).toMatch(/^OOMPolicy=continue$/m);
+  });
+
   it("the RPM installs it at 0644 into the user unit directory, restates the mode, and presets it", () => {
     const spec = read("packaging/plugin-qualification.spec");
     expect(spec).toMatch(new RegExp(`install -D -m 0644 packaging/systemd/${UNIT} %\\{buildroot\\}%\\{_userunitdir\\}/${UNIT}`));
@@ -88,13 +93,20 @@ describe("the spool runs as a user service", () => {
   });
 });
 
-describe("the spool also has a system unit, installed and not enabled (#241)", () => {
+describe("the spool also has a system unit, enabled where the system plugin-hostd runs (#241, #153)", () => {
   const SYS = "plugin-qualify-spool-system.service";
   const sys = (): string => read(`packaging/systemd/${SYS}`);
 
-  it("runs the same command as root's system service, wanted by multi-user.target", () => {
+  it("runs the same command as root's system service, wanted by plugin-hostd.service and by nothing else", () => {
     expect(sys()).toMatch(/^ExecStart=\/usr\/bin\/node \/usr\/bin\/plugin-qualify-spool$/m);
-    expect(sys()).toMatch(/^WantedBy=multi-user\.target$/m);
+    expect(sys().match(/^WantedBy=.*$/gm)).toEqual(["WantedBy=plugin-hostd.service"]);
+  });
+
+  it("the DEB says why to lintian, which warns of a WantedBy that is no target and fails the release build on it", () => {
+    const wanted = sys().match(/^WantedBy=(.*)$/m)![1];
+    expect(read("debian/plugin-qualification.lintian-overrides").split("\n")).toContain(
+      `plugin-qualification: systemd-service-file-refers-to-unusual-wantedby-target ${wanted} [usr/lib/systemd/system/${SYS}]`,
+    );
   });
 
   it("the RPM installs and lists it in the system unit directory, at 0644", () => {
@@ -107,10 +119,32 @@ describe("the spool also has a system unit, installed and not enabled (#241)", (
     expect(read("debian/rules")).toContain(`install -D -m 0644 packaging/systemd/${SYS} $(CURDIR)/debian/plugin-qualification/usr/lib/systemd/system/${SYS}`);
   });
 
-  it("neither package enables it: no preset enables it, the system preset disables it, no scriptlet enables it", () => {
-    expect(read("packaging/systemd/80-plugin-qualify.preset")).toMatch(new RegExp(`^disable ${SYS.replace(/\./g, "\\.")}$`, "m"));
+  it("an out-of-memory kill of one check does not stop the runner, and no MemoryHigh stalls a check before the kill", () => {
+    expect(sys()).toMatch(/^OOMPolicy=continue$/m);
+    expect(sys()).toMatch(/^MemoryMax=1000M$/m);
+    expect(sys()).not.toMatch(/^MemoryHigh=/m);
+  });
+
+  it("the preset enables it, and the user preset does not name it", () => {
+    expect(read("packaging/systemd/80-plugin-qualify.preset")).toMatch(new RegExp(`^enable ${SYS.replace(/\./g, "\\.")}$`, "m"));
+    expect(read("packaging/systemd/80-plugin-qualify.preset")).not.toMatch(/^disable /m);
     expect(read("packaging/systemd/80-plugin-qualify-user.preset")).not.toContain("system");
-    for (const f of ["debian/plugin-qualification.postinst", "packaging/plugin-qualification.spec"]) expect(enablingLines(read(f), SYS)).toEqual([]);
+  });
+
+  it("both packages install the enabling script, run it after the units are in place, and clean up with the package", () => {
+    const spec = read("packaging/plugin-qualification.spec");
+    expect(spec).toContain("install -m 0755 packaging/enable-system-runner.sh %{buildroot}%{_libexecdir}/%{tool}/enable-system-runner");
+    expect(spec).toMatch(/%posttrans[\s\S]*\nfi\n[^\n]*\n%\{_libexecdir\}\/%\{tool\}\/enable-system-runner \|\| :\n/);
+    expect(spec).toContain(`%systemd_preun ${SYS}`);
+    expect(spec).toContain(`%systemd_postun_with_restart ${SYS}`);
+    expect(sys()).toMatch(/^PartOf=plugin-hostd\.service$/m);
+    expect(read("debian/plugin-qualification.postinst")).toMatch(/deb-systemd-invoke try-restart plugin-qualify-spool-system\.service/);
+    expect(spec).toContain("\n%{_libexecdir}/%{tool}/enable-system-runner\n");
+    expect(read("debian/rules")).toContain("packaging/enable-system-runner.sh $(CURDIR)/debian/plugin-qualification/usr/lib/plugin-qualify/enable-system-runner");
+    const post = read("debian/plugin-qualification.postinst");
+    expect(post.indexOf("daemon-reload")).toBeGreaterThan(-1);
+    expect(post.indexOf("/usr/lib/plugin-qualify/enable-system-runner")).toBeGreaterThan(post.indexOf("daemon-reload"));
+    expect(read("debian/plugin-qualification.postrm")).toContain(`deb-systemd-helper purge ${SYS}`);
   });
 
   it("what enables a unit is a scriptlet's command, not the changelog's or a comment's words about it", () => {
@@ -131,14 +165,24 @@ describe("the spool also has a system unit, installed and not enabled (#241)", (
   });
 
   it("systemd-analyze accepts it", () => {
-    const r = spawnSync("systemd-analyze", ["verify", join(PKG, `packaging/systemd/${SYS}`)], { encoding: "utf8" });
+    // verified from a directory of its own: systemd-analyze reads the unit's neighbours too, and packaging/systemd holds
+    // plugin-qualify-sync.path, a stub the build writes in full (a verdict on that file is not this unit's)
+    const dir = mkdtempSync(join(tmpdir(), "spool-unit-"));
+    copyFileSync(join(PKG, `packaging/systemd/${SYS}`), join(dir, SYS));
+    const r = spawnSync("systemd-analyze", ["verify", join(dir, SYS)], { encoding: "utf8" });
+    rmSync(dir, { recursive: true, force: true });
     if (r.error) return; // no systemd-analyze on this machine
     // the unit's own ExecStart lives in the installed package, not here: only a missing executable or an uninstalled man page is tolerated
     const bad = `${r.stdout}${r.stderr}`.split("\n").filter((l) => l.trim() && !/Command \/usr\/bin\/(node|plugin-qualify-spool) is not executable|Failed to prepare filename|Unit .* not found|Cannot find|Can't show plugin-qualify-spool|'\(man\)' failed/.test(l));
     expect(bad).toEqual([]);
   });
 
-  it("the man page says the integrator enables it", () => {
-    expect(read("packaging/plugin-qualify-spool.1")).toContain("plugin\\-qualify\\-spool\\-system.service");
+  it("the man page says the package enables it where plugin-hostd.service runs, and no text says an integrator does", () => {
+    const man = read("packaging/plugin-qualify-spool.1");
+    expect(man).toContain("plugin\\-qualify\\-spool\\-system.service");
+    expect(man).toContain("wanted by \\fBplugin\\-hostd.service");
+    for (const f of ["packaging/plugin-qualify-spool.1", `packaging/systemd/${SYS}`, "packaging/plugin-qualification.spec", "packaging/systemd/80-plugin-qualify.preset"]) {
+      expect(read(f).split(/^%changelog\b/m)[0]).not.toMatch(/integrator enables|not enabled/);
+    }
   });
 });

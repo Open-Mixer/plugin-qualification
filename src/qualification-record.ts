@@ -589,8 +589,10 @@ export function storedForm(record: QualificationRecord): QualificationRecord {
 /**
  * The qualification record of a judgment: the plugin, its binary, the verdicts, the measurements, what was not measured,
  * the tools, the latency line and the rules it was judged by, and the probe copy it was judged from.
- * PRE: none (the judgment is one judgeProbeOutput built; the copy names the bytes that were judged).
- * POST: the record's latencyLineMs is the qualification domain's line and its rules are this plugin-qualify's.
+ * `statedVersion` is the version the plugin's own descriptor states, for a probe output that names none (a CLAP one).
+ * PRE: `statedVersion`, when given, is text (else a throw); empty text is a plugin that states no version.
+ * POST: the record's latencyLineMs is the qualification domain's line and its rules are this plugin-qualify's; its
+ * testedVersion is the probe's, else the stated one, and is never empty (checked).
  */
 export function buildQualificationRecord(
   judgment: Judgment,
@@ -598,13 +600,16 @@ export function buildQualificationRecord(
   notMeasured: readonly NotMeasured[] = [],
   pkg?: PackageOwner | null,
   log?: RecordCrash["log"],
+  statedVersion?: string,
 ): QualificationRecord {
+  if (statedVersion !== undefined && typeof statedVersion !== "string") throw new TypeError("buildQualificationRecord: a stated version is text");
   const o = judgment.output;
+  const testedVersion = o.plugin.version || statedVersion || undefined;
   const crash = recordCrashOf(o, log);
   const record: QualificationRecord = {
     schema: QUALIFICATION_RECORD_SCHEMA,
     plugin: { format: o.plugin.format, id: o.plugin.id, ...(o.plugin.name === undefined ? {} : { name: o.plugin.name }) },
-    ...(o.plugin.version === undefined ? {} : { testedVersion: o.plugin.version }),
+    ...(testedVersion === undefined ? {} : { testedVersion }),
     binary: storedBinary(o.binary),
     ...(o.plugin.format === "clap" && o.offer.clapExtensions !== undefined ? { hostExtensions: [...o.offer.clapExtensions] } : {}),
     ...(pkg === undefined ? {} : { package: pkg }),
@@ -639,12 +644,20 @@ export function buildQualificationRecord(
     },
   };
   ensure(record.latencyLineMs === latencyLineMs() && record.rules === judgementRules(), "buildQualificationRecord: the record states the domain's latency line and these rules");
+  ensure(record.testedVersion !== "", "buildQualificationRecord: a version that is not stated is left out, never empty");
   return record;
 }
 
-/** The record of a judgment, with the copy fields taken from the bytes that were judged. */
-export function qualificationRecordOf(probeBytes: Uint8Array, judgment: Judgment): QualificationRecord {
-  return buildQualificationRecord(judgment, { file: probeCopyFileName(judgment.output), sha256: sha256Hex(probeBytes), bytes: probeBytes.length });
+/**
+ * The record of a judgment, with the copy fields taken from the bytes that were judged.
+ * PRE: `probeBytes` are the bytes the judgment was made of; none at all is a TypeError.
+ * POST: the version is the output's, else `statedVersion`, and is left out when neither says one (checked).
+ */
+export function qualificationRecordOf(probeBytes: Uint8Array, judgment: Judgment, statedVersion?: string): QualificationRecord {
+  if (probeBytes.length === 0) throw new TypeError("qualificationRecordOf: PRE: the bytes the judgment was made of");
+  const record = buildQualificationRecord(judgment, { file: probeCopyFileName(judgment.output), sha256: sha256Hex(probeBytes), bytes: probeBytes.length }, [], undefined, undefined, statedVersion);
+  ensure((record.testedVersion ?? "") === (judgment.output.plugin.version || statedVersion || ""), "qualificationRecordOf: the version is the output's, else the stated one");
+  return record;
 }
 
 /** The record rewritten whole or not at all, with its `history` block; nothing else in it is changed by the caller. */
@@ -664,7 +677,8 @@ export interface WrittenQualification {
  * Write the byte copy of the probe output, then the record that names it. The copy goes first, and the
  * record names the SHA-256 of the copy as it is on disk, read back, so a record never names bytes that
  * are not there. A rescan of the same binary and offer replaces both.
- * PRE: `probeBytes` are the bytes `judgment` was made of; `stderr` is one entry a run, empty when it printed nothing.
+ * PRE: `probeBytes` are the bytes `judgment` was made of; `stderr` is one entry a run, empty when it printed nothing;
+ * `statedVersion` as {@link buildQualificationRecord} takes it.
  * POST: the record, the copy and each stderr that was not empty are on disk under `dir`, and the record is the one written.
  */
 export function writeQualification(
@@ -673,6 +687,7 @@ export function writeQualification(
   judgment: Judgment,
   notMeasured: readonly NotMeasured[] = [],
   stderr: readonly Uint8Array[] = [],
+  statedVersion?: string,
 ): WrittenQualification {
   if (probeBytes.length === 0) throw new TypeError("writeQualification: PRE: the bytes the judgment was made of");
   mkdirSync(dir, { recursive: true });
@@ -689,7 +704,7 @@ export function writeQualification(
   const probePath = join(dir, probeCopyFileName(judgment.output));
   writeFileWhole(probePath, probeBytes);
   const copy = readFileSync(probePath);
-  const record = buildQualificationRecord(judgment, { file: probeCopyFileName(judgment.output), sha256: sha256Hex(copy), bytes: copy.length }, notMeasured, packageOwnerOf(judgment.output.binary.path), logs.length === 1 ? logs[0] : undefined);
+  const record = buildQualificationRecord(judgment, { file: probeCopyFileName(judgment.output), sha256: sha256Hex(copy), bytes: copy.length }, notMeasured, packageOwnerOf(judgment.output.binary.path), logs.length === 1 ? logs[0] : undefined, statedVersion);
   const recordPath = join(dir, recordFileName(judgment.output));
   writeFileWhole(recordPath, `${JSON.stringify(record, null, 2)}\n`);
   ensure([recordPath, probePath, ...stderrPaths].every((p) => existsSync(p)), "writeQualification: the record and every file it names are on disk");

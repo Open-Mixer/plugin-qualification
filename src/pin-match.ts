@@ -8,6 +8,7 @@
  */
 import { join } from "node:path";
 
+import { ensure } from "./contract-check.js";
 import { cellKey, type GridCell } from "./measurement-grid.js";
 import type { PinFileDigest } from "./pin-digest.js";
 import { pinKeyOf, pinVerdictOf, type PinEntry } from "./pins-file.js";
@@ -146,13 +147,26 @@ export function matchStored(
 }
 
 /**
+ * Whether the store's record gives plugin-hostd a whole pin.
+ * PRE: none (a row of the store). POST: true only for a record that is not unpinnable and holds its layout (checked).
+ */
+export function givesPin(r: Pick<StoredResult, "unpinnable" | "layout_scheme" | "layout_sha256">): r is { readonly unpinnable: StoredResult["unpinnable"]; readonly layout_scheme: string; readonly layout_sha256: string } {
+  const gives = r.unpinnable !== 1 && r.layout_scheme !== null && r.layout_sha256 !== null;
+  ensure(!gives || typeof r.layout_scheme === "string", "givesPin: a whole pin has its layout");
+  return gives;
+}
+
+/**
  * The pin a match gives plugin-hostd, built from the record's list, layout and tested version (section 3.7); none for a
  * record that is unpinnable or holds no layout: the plugin is pinned on its first add, as when no pin was taken.
+ * PRE: none (`item` and `r` are typed; a record with no verdict for `host` gives a pin with no word).
+ * POST: `undefined` as said; else the record's own files and layout, with a word only when it was measured for `host` (checked).
  */
 export function pinOfStored(item: SyncItem, r: StoredResult, host: string, reasons?: Parameters<typeof pinVerdictOf>[1]): PinEntry | undefined {
-  if (r.unpinnable === 1 || r.layout_scheme === null || r.layout_sha256 === null) return undefined;
+  if (!givesPin(r)) return undefined;
   const v = r.verdicts.find((x) => x.host === host);
   const word = v !== undefined && v.measured === 1 ? pinVerdictOf(v.rating as SuitabilityRating, reasons) : undefined;
+  ensure(word === undefined || v?.measured === 1, "pinOfStored: a word is of a verdict measured for the host");
   return {
     uri: storedUri(item, r),
     integrity: {

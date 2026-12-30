@@ -235,6 +235,8 @@ export class AdapterPassRefused extends Error {}
 
 /**
  * The run of each LV2 plugin of the state, whatever its probe ended with, at each cell. Each record is put whole as its plugin ends.
+ * PRE: the hosts' versions can be read and jackd is on the path; an AdapterPassRefused otherwise, with nothing run.
+ * POST: none: the counts of the plugins of this run. A CLAP plugin and one on a record of the same version are in none of them.
  */
 export function adapterPass(ctx: SyncContext, state: SyncState, options: AdapterPassOptions = {}): AdapterPassResult {
   const read = hostVersions(ctx.env, options.versions);
@@ -259,7 +261,8 @@ export function adapterPass(ctx: SyncContext, state: SyncState, options: Adapter
   const limit = { [ADMIT_STEP_MS_ENV]: String(ctx.settings.budgetS * 1000), [ADMIT_ADDRESS_KB_ENV]: String(Math.ceil(defaultAddressSpaceLimit() / 2 ** 10)) };
   try {
     for (const [key, entry] of Object.entries(state.entries)) {
-      if (entry.format !== "lv2") continue;
+      // an entry on a record of the same version: its files are not the record's, whose figures stay as they are
+      if (entry.format !== "lv2" || entry.sameVersion === true) continue;
       const files = digestFiles(entry.root, entry.files.map((f) => f.path), entry.files);
       if (files === undefined || !files.every((f) => entry.files.some((x) => x.path === f.path && x.sha256 === f.sha256))) {
         ctx.log(`${key}: its files changed since it was measured; the sync measures it whole`);

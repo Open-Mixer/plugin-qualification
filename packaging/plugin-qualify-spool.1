@@ -17,8 +17,9 @@ console's user.
 .PP
 A user service runs only while its user has a session (or lingering is on). On a host where nobody logs in and the
 audio runs as a system service, such as a Zynthian, the package also installs \fBplugin\-qualify\-spool\-system.service\fR,
-not enabled: the device integrator enables it with \fBsystemctl enable \-\-now plugin\-qualify\-spool\-system.service\fR,
-and it serves root's spool. The two units never serve one spool: the runner holds a lock file
+enabled and wanted by \fBplugin\-hostd.service\fR, so it runs exactly where the system plugin-hostd runs and nowhere
+else, with no step by hand. It serves root's spool. The package enables it once, at the first install or at the upgrade
+that brought it; \fBsystemctl disable\fR and \fBsystemctl mask\fR are kept. The two units never serve one spool: the runner holds a lock file
 (\fIqualify.lock\fR, beside the \fIqualify\fR directory) and a runner that finds a live holder exits with status 75,
 which neither unit treats as a failure or restarts.
 .SH OPTIONS
@@ -28,9 +29,14 @@ Answer the requests in the spool now and exit; without it the spool is read agai
 .SH AUDIO CPUS
 The check never runs on an audio CPU. The audio CPUs are the console's own answer (its API, \fBPLUGIN_QUALIFY_CONSOLE\fR)
 when it gives one; else, on a host with no console (a Zynthian with plugin\-hostd), the \fBaudio_cpus\fR setting of
-\fI/etc/omx/qualify.conf\fR, a CPU list such as \fB1\-3\fR (the list plugin\-hostd's \fBaudio_cores\fR takes). With neither, the request
-is left for the next pass and the spool says \fBthe audio cpus are not known\fR. A \fBaudio_cpus\fR that is not a CPU list is said
-at every pass and counts as not known.
+\fI/etc/omx/qualify.conf\fR, a CPU list such as \fB1\-3\fR (the list plugin\-hostd's \fBaudio_cores\fR takes). With neither, the runner derives
+them from the machine: the CPUs the kernel isolates, else the CPUs that the threads of the sound server (pipewire, jackd) and of
+plugin\-hostd are pinned to. When nothing shows, the check still runs, at idle priority on one CPU alone; the spool says which
+of these it is, once, when it changes. A \fBaudio_cpus\fR that is not a CPU list is said once and counts as not given.
+.PP
+A check that never held the sync's lock (a sweep holds it; an asked plugin makes the sweep give way between plugins, and the
+wait is not part of the check's time budget) or that ended with status 2 is no verdict about the plugin: no record and no
+verdict are written, and the request is tried again after five minutes, then ten, doubling to a day; the spool says when, and a change of the plugin\(aqs files or of the audio CPUs ends the wait. A waiting request never holds up the others. A check that ends 0 with no record of the plugin in the store is deferred the same way, never filed as stored. When the audio CPUs are not known and the check runs on one idle CPU, running out of time is deferred too.
 .SH ENVIRONMENT
 .TP
 .B PLUGIN_QUALIFY_CONSOLE

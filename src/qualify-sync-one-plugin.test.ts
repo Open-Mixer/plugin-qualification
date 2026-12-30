@@ -30,77 +30,9 @@ beforeEach(() => {
 });
 const store = (): QualificationStore => new QualificationStore("user", { run: fake.run });
 
-const PKG = join(dirname(fileURLToPath(import.meta.url)), "..");
-const scratch = mkdtempSync(join(tmpdir(), "qualify-sync-one-plugin-"));
+import { PKG, scratch, stands, A, B } from "./one-plugin-stands.support.js";
+
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
-
-const PROBE = readFileSync(join(PKG, "fixtures", "probe-output", "success-msi.json"), "utf8");
-const A = "org.example.alpha";
-const B = "org.example.beta";
-
-const plugin = (id: string) => ({
-  id, name: id, vendor: "v", version: "1", description: "d", url: "u", features: ["audio-effect"],
-  params: [], audio_ports: { inputs: [], outputs: [] }, note_ports: { inputs: 0, outputs: 0 }, latency: 0,
-});
-
-function stands() {
-  const root = mkdtempSync(join(scratch, "p-"));
-  const clap = join(root, "clap");
-  const out = join(root, "out");
-  mkdirSync(clap);
-  mkdirSync(join(root, "lv2"));
-  const fileOf = (id: string): string => join(clap, `${id}.clap`);
-  for (const id of [A, B]) writeFileSync(fileOf(id), `the bytes of ${id}`);
-  // the scanner lists the one file it is given, as clap-qualify --json <file> does
-  for (const id of [A, B]) writeFileSync(join(root, `${id}.clap.scan.json`), JSON.stringify({ scanner: "clap-qualify", version: "0.1.0", files: [{ path: fileOf(id), sha256: fileSha256(fileOf(id)), plugins: [plugin(id)] }] }));
-  writeFileSync(join(root, "probe.json"), PROBE);
-  // every file the probe runner was asked to measure, one a line: "never a scan" is read here
-  const measured = join(root, "measured.log");
-  // the words each of those runs was started with, one run a line
-  const started = join(root, "started.log");
-  const script = (name: string, body: string): string => {
-    const p = join(root, name);
-    writeFileSync(p, `#!/bin/sh\n${body}\n`);
-    chmodSync(p, 0o755);
-    return p;
-  };
-  const scanner = script("clap-qualify", `cat ${JSON.stringify(root)}/"$(basename "$2")".scan.json`);
-  const interposer = join(root, "rt_interpose.so");
-  writeFileSync(interposer, "");
-  const runner = script(
-    "probe-runner",
-    `${DESCRIBE_STAND_IN}
-echo "$*" >> ${JSON.stringify(started)}
-while [ "$1" != "--out" ]; do shift; done; o="$2"; shift 2; while [ "\${1#--}" != "$1" ]; do shift 2; done; f="$1"; id="$2"
-echo "$f" >> ${JSON.stringify(measured)}
-s=$(sha256sum "$f" | cut -d" " -f1)
-sed -e "s|\\"id\\": \\"org.example.plate\\"|\\"id\\": \\"$id\\"|" -e "s|/usr/lib64/clap/example-plate.clap|$f|" -e "s|356902794a4eec2122989e072271ef995968131145db918d9a3084ce582f244b|$s|g" -e "s|\\"example-plate.clap\\"|\\"$(basename "$f")\\"|g" ${JSON.stringify(join(root, "probe.json"))} > "$o"`,
-  );
-  const hostd = script("plugin-hostd", `while [ "$1" != "--pin-files" ]; do shift; done; u="$2"; p="\${u#${CLAP_PREFIX}}"; p="\${p%#*}"; echo "root $(dirname "$p")"; echo "file $(basename "$p")"`);
-  const env = { ...process.env, OMX_CLAP_QUALIFY: scanner, OMX_RT_INTERPOSE: interposer, OMX_PROBE_RUNNER: runner, PLUGIN_HOSTD: hostd } as Record<string, string>;
-  const flags = [
-    "--config", "/dev/null", "--clap-path", clap, "--lv2-path", join(root, "lv2"), "--lv2-extra", "",
-    "--descriptor-dir", join(out, "descriptors"), "--state-file", join(out, "state.json"),
-    "--budget-s", "4", "--settle-s", "0", "--no-distributed",
-  ];
-  const settings = (extra: readonly string[] = []) => {
-    const sp = splitPathFlags([...flags, ...extra]);
-    const args = parseSyncArgs(sp.argv);
-    if (!args.ok) throw new Error(args.error);
-    const r = resolveSyncSettings(new Map(), args.args, env, "/home/u", undefined, undefined, sp.run);
-    if (!r.ok) throw new Error(r.error);
-    return { settings: r.settings, args: args.args };
-  };
-  const pins = (): string[] => {
-    const file = join(out, "state.json");
-    if (!existsSync(file)) return [];
-    return statePins(file).map((p) => p.uri);
-  };
-  const descriptors = (): string[] => (existsSync(join(out, "descriptors")) ? readdirSync(join(out, "descriptors")) : []);
-  const measuredFiles = (): string[] => (existsSync(measured) ? [...new Set(readFileSync(measured, "utf8").split("\n").filter((l) => l !== ""))] : []);
-  const runs = (): string[][] => (existsSync(started) ? readFileSync(started, "utf8").split("\n").filter((l) => l !== "").map((l) => l.split(" ")) : []);
-  return { root, env, flags, fileOf, out, settings, pins, descriptors, measuredFiles, runs };
-}
 
 describe("plugin-qualify-sync --plugin: one plugin, never a scan", () => {
   it("gives A a record, a pin and a descriptor and B none; B is never measured", async () => {

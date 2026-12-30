@@ -8,4 +8,13 @@ if [ "$1" = "purge" ] && command -v deb-systemd-helper >/dev/null; then
 	deb-systemd-helper --user purge plugin-qualify-spool.service >/dev/null || true
 fi
 
+# the system runner goes with the package: stopped, its enablement and the helper's record of it forgotten (a `disable`
+# alone leaves the helper believing an administrator turned it off, and the next install would not enable it), and the
+# once-only marker dropped, so the next install is a first install and enables it again
+if [ "$1" = "remove" ] || [ "$1" = "purge" ]; then
+	if [ -d /run/systemd/system ]; then systemctl stop plugin-qualify-spool-system.service >/dev/null 2>&1 || true; fi
+	if command -v deb-systemd-helper >/dev/null; then deb-systemd-helper purge plugin-qualify-spool-system.service >/dev/null || true; fi
+	rm -f /var/lib/omx/system-runner-enabled
+fi
+
 exit 0

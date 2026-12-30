@@ -11,6 +11,14 @@ if [ "$1" = "configure" ] && [ -d /run/systemd/system ]; then
 	deb-systemd-invoke start plugin-qualify-sync.path plugin-qualify-sync.timer >/dev/null || true
 fi
 
+# the quick-check runner as a system service, wanted by plugin-hostd.service: enabled once, at the first install or at the
+# upgrade that brought it (the script keeps a marker); it starts at once only where the system plugin-hostd runs
+if [ "$1" = "configure" ]; then
+	# a runner that is running is the old version's: restarted onto the new one (nothing runs it on a fresh install)
+	if [ -n "$2" ] && [ -d /run/systemd/system ]; then deb-systemd-invoke try-restart plugin-qualify-spool-system.service >/dev/null || true; fi
+	/usr/lib/plugin-qualify/enable-system-runner || true
+fi
+
 # the quick-check runner, a user service: enabled for every user, started with each user's next session
 if [ "$1" = "configure" ] && command -v deb-systemd-helper >/dev/null; then
 	deb-systemd-helper --user enable plugin-qualify-spool.service >/dev/null || true

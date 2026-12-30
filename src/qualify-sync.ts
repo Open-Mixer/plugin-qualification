@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Pau Aliagas <linuxnow@gmail.com>
 /**
- * `plugin-qualify-sync`: every plugin on the machine qualified once, and again only when its files change, so
+ * `plugin-qualify-sync`: every plugin on the machine qualified once, and again only for a new version, so
  * plugin-hostd can run with `require_pins 1` and chain what it was given.
  *
  * A run finds every plugin binary on the search paths (each `.clap` under the CLAP directories, each plugin of each
  * `.lv2` bundle under the LV2 ones), and takes each one's file set as plugin-hostd collects it for a pin: the `.clap`
  * alone, or the bundle's `manifest.ttl` and every file the manifest names for the plugin. A plugin whose files hash
- * as recorded is skipped. Every other one gets the quick qualification: the probe runner's pin, RT-safety sweep, cost
+ * as recorded is skipped, and one of other files keeps the record of the version it states. Every other one gets the quick qualification: the probe runner's pin, RT-safety sweep, cost
  * and latency, then its descriptor; no soak, which its record says. Each plugin runs in processes of its own under a
  * wall clock, so a crash, a hang or a refusal is recorded and the run goes on to the next one.
  *
@@ -23,13 +23,13 @@ import { closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, rea
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
 
-import { withRunHome } from "./run-home.js";
-import { clapQualifyTools } from "./clap-qualify.js";
+import { runClapScan, runClapScanOfBytes, scannedFile } from "./clap-scan-run.js";
+import { LILV_VERSION, installedClapVersions, newestOfVersion, versionKnown, type Lv2Version } from "./same-version.js";
+import { fillVersions, type FilledVersions } from "./fill-versions.js";
 import { hostClassOf, outcomeOfVerdict, readBoardModel, readMachine, recordCells } from "./distributed-records.js";
-import { matchStored, pinOfStored, storedUri, type PinNow } from "./pin-match.js";
+import { givesPin, matchStored, pinOfStored, storedUri, type PinNow } from "./pin-match.js";
 import { QualificationStore, StoreError, isRecordRefusal, keyId, keyLabel, shadowKeyOf, type ShadowKey, type StoredRecord, type StoredResult } from "./qualification-store.js";
 import { rowsUnreadable } from "./row-judge.js";
-import { parseClapScan } from "./clap-loader.js";
 import { SPAWNED_SEARCH_PATH, hostdSearchPath, searchPathWarnings, type SearchPathRun } from "./hostd-search-path.js";
 import { HOSTING_CODE } from "./hosting-codes.js";
 import { shippedHostProfile, type HostProfile } from "./host-profiles.js";
@@ -56,6 +56,7 @@ import { pinDigestsOf, pinFileOf, wholeDigestsUnder, wholeFileDigests, type PinD
 import { ADMIT_STEP_MS_ENV, DESCRIPTOR_DIR_STATE_SUBDIR, FILE_SCHEME_ELF_LOAD, FILE_SCHEME_FILE, fileSchemeOf, DESCRIPTOR_DIR_SYSTEM, MEMORY_PASS_PROBE_NOTES, QUALIFY_QUANTA, QUALIFY_RATES } from "./qualify-declarations.js";
 import { toolsDir } from "./tool-paths.js";
 import { ensure } from "./contract-check.js";
+import { packageOwnerOf } from "./package-owner.js";
 import { writeFileWhole } from "./whole-file.js";
 import { withContractPathHelp } from "./qualification-domain.js";
 import { type ReasonText, TEXT_CODE, type TextRef } from "./text-codes.js";
@@ -148,6 +149,8 @@ export interface SyncArgs {
   readonly refreshPins: boolean;
   /** `--rejudge`: the verdicts, tiers and pins derived again from the records' figures, measuring nothing. */
   readonly rejudge: boolean;
+  /** `--fill-versions`: the version of each CLAP record that has none, where its own bytes state it; measures nothing. */
+  readonly fillVersions: boolean;
   /** `--memory-only`: the footprint of each recorded plugin at the Pi's cells, merged into its record. */
   readonly memoryOnly: boolean;
   /** `--adapter-only`: the run of each LV2 plugin under the adapter at the Pi's cells, merged into its record. */
@@ -188,6 +191,7 @@ export function parseSyncArgs(argv: readonly string[]): { ok: true; args: SyncAr
   let noWait = false;
   let refreshPinsOnly = false;
   let rejudge = false;
+  let fillVersionsOnly = false;
   let memoryOnly = false;
   let adapterOnly = false;
   let isolatedOnly = false;
@@ -206,6 +210,7 @@ export function parseSyncArgs(argv: readonly string[]): { ok: true; args: SyncAr
     else if (a === "--refresh-pins") refreshPinsOnly = true;
     else if (a === "--rejudge") rejudge = true;
     else if (a === "--memory-only") memoryOnly = true;
+    else if (a === "--fill-versions") fillVersionsOnly = true;
     else if (a === "--adapter-only") adapterOnly = true;
     else if (a === "--isolated-only") isolatedOnly = true;
     else if (a === "--pool-only") poolOnly = true;
@@ -228,12 +233,13 @@ export function parseSyncArgs(argv: readonly string[]): { ok: true; args: SyncAr
   }
   if (rejudge && (memoryOnly || adapterOnly || isolatedOnly || poolOnly || force || refreshPinsOnly)) return { ok: false, error: "--rejudge measures nothing: it goes with none of --memory-only, --adapter-only, --isolated-only, --pool-only, --force and --refresh-pins" };
   if ([memoryOnly, adapterOnly, isolatedOnly, poolOnly, refreshPinsOnly].filter(Boolean).length > 1) return { ok: false, error: "--memory-only, --adapter-only, --isolated-only, --pool-only and --refresh-pins are different runs: one at a time" };
+  if (fillVersionsOnly && (plugin !== undefined || queue || force || rejudge || memoryOnly || adapterOnly || isolatedOnly || poolOnly || refreshPinsOnly)) return { ok: false, error: "--fill-versions measures nothing: it goes with none of --plugin, --queue, --force, --rejudge, --memory-only, --adapter-only, --isolated-only, --pool-only and --refresh-pins" };
   if (underLoad && plugin === undefined) return { ok: false, error: "--under-load marks plugin-hostd's ask: it goes with --plugin only" };
   if (underLoad && quietMachine) return { ok: false, error: "--under-load says that sound plays and --quiet-machine that none does: one of the two" };
   if (plugin !== undefined && (rejudge || memoryOnly || adapterOnly || isolatedOnly || poolOnly || refreshPinsOnly)) return { ok: false, error: "--plugin qualifies one plugin as a scan does: it goes with none of --rejudge, --memory-only, --adapter-only, --isolated-only, --pool-only and --refresh-pins" };
   if (queue && (plugin !== undefined || underLoad || force || rejudge || memoryOnly || adapterOnly || isolatedOnly || poolOnly || refreshPinsOnly)) return { ok: false, error: "--queue measures nothing: it goes with none of --plugin, --under-load, --force, --rejudge, --memory-only, --adapter-only, --isolated-only, --pool-only and --refresh-pins" };
   if (underLoad && (quietMachine || plugin === undefined)) throw new Error("parseSyncArgs: POST: under load is one plugin's ask beside playing sound");
-  return { ok: true, args: { ...(config === undefined ? {} : { config }), ...(plugin === undefined ? {} : { plugin }), underLoad, quietMachine, queue, system, force, noDistributed, noWait, refreshPins: refreshPinsOnly, rejudge, memoryOnly, adapterOnly, isolatedOnly, poolOnly, help, values } };
+  return { ok: true, args: { ...(config === undefined ? {} : { config }), ...(plugin === undefined ? {} : { plugin }), underLoad, quietMachine, queue, system, force, noDistributed, noWait, refreshPins: refreshPinsOnly, rejudge, fillVersions: fillVersionsOnly, memoryOnly, adapterOnly, isolatedOnly, poolOnly, help, values } };
 }
 
 export function syncHelpText(): string {
@@ -248,7 +254,7 @@ export function syncHelpText(): string {
 function syncHelpTextBody(): string {
   const rows = SYNC_SETTINGS.map((s) => `  ${`${flagOf(s.key)} <value>`.padEnd(36)}${s.meaning}${s.default === "" ? "" : ` (default: ${s.default})`}`);
   return [
-    "plugin-qualify-sync: qualify every plugin on the search paths once, and again when its files change",
+    "plugin-qualify-sync: qualify every plugin on the search paths once, and again when its version is new or not known",
     "",
     `  ${"--config <file>".padEnd(36)}the settings file (default: ${SYNC_CONF}; a missing file is the defaults)`,
     "  --system                            a system service's directories, under /var/lib/omx",
@@ -257,6 +263,7 @@ function syncHelpTextBody(): string {
     "  --no-distributed                    take no shipped record: every plugin not recorded is measured",
     "  --refresh-pins                      only bring every pin's files up to the ones plugin-hostd names, measuring nothing",
     "  --rejudge                           derive every record's verdicts, tiers and pin again from the figures it holds; measures nothing",
+    "  --fill-versions                     put the version in each CLAP record that has none, where an installed file or a stored descriptor of the same bytes states it; measures nothing",
     "  --memory-only                       measure only the footprint of each recorded plugin at the Pi's cells and merge it; with --force, those already merged too",
     "  --isolated-only                     run only the isolated step each record still owes, adding it to the record's run",
     "  --pool-only                         run only the pool step each CLAP record still owes: a plugin that asks for the thread pool is run with it off and on, and its pin gets pool=cores or pool=off",
@@ -615,21 +622,42 @@ export const SYNC_CODE = {
 /** The start of the reason of a plugin whose record the store's writer refused (#258): its measurement is in no store. */
 export const STORE_REFUSED = "the store's writer refused its record";
 
+/** What a probe's timeout on the spool's idle fallback is recorded as: nothing, and the plugin unmeasured by the machine. */
+export const IDLE_FALLBACK_TIMEOUT = "a probe ran out of time on the idle fallback (the audio cpus are not known: one cpu at idle priority); nothing of it is recorded";
+
 /**
  * Why a plugin is unmeasured because of the machine it ran on rather than what it is (#192): an EACCES, EPERM or
  * ENOSPC the run hit, a measurement that could not run or wrote no document, or a record the store's writer refused
  * (#258: the writer, not the plugin, said no, and it is said with the writer's code). Such a plugin is measured again by
  * the next run although its files are unchanged; a reason of the plugin's own (probe.limit.not-implemented, no such
  * plugin, a crash) is not. `undefined` for every other outcome.
+ * PRE: `p` is a plugin's outcome. POST: undefined for an outcome that is not `unmeasured` by `qualify.sync.not-measured`; else a reason of the machine, or undefined.
  */
 export function machineReason(p: Pick<SyncPlugin, "outcome" | "code" | "detail">): string | undefined {
-  if (p.outcome !== "unmeasured" || p.code !== SYNC_CODE.notMeasured) return undefined;
+  if (p === undefined || p === null) throw new TypeError("machineReason: a plugin's outcome");
+  const why = machineReasonOf(p);
+  ensure(p.outcome === "unmeasured" || why === undefined, "machineReason: only an unmeasured plugin has a reason of the machine");
+  return why;
+}
+
+/**
+ * The reading itself: see {@link machineReason}.
+ * PRE: `p` is a plugin's outcome. POST: a reason of the machine, or undefined.
+ */
+function machineReasonOf(p: Pick<SyncPlugin, "outcome" | "code" | "detail">): string | undefined {
+  const done = (r: string | undefined): string | undefined => {
+    ensure(r === undefined || r !== "", "machineReasonOf: a reason that says something");
+    return r;
+  };
+  if (p === undefined) throw new TypeError("machineReasonOf: an outcome");
+  if (p.outcome !== "unmeasured" || p.code !== SYNC_CODE.notMeasured) return done(undefined);
   const said = typeof p.detail === "string" ? p.detail : "";
-  if (said.startsWith(STORE_REFUSED)) return said;
+  if (said.startsWith(STORE_REFUSED)) return done(said);
+  if (said.startsWith(IDLE_FALLBACK_TIMEOUT)) return done(IDLE_FALLBACK_TIMEOUT);
   const errno = /\b(EACCES|EPERM|ENOSPC)\b/.exec(said)?.[1];
-  if (errno !== undefined) return errno;
-  if (said.startsWith(NO_JACK_SERVER)) return NO_JACK_SERVER;
-  return /wrote no document|cannot run the probe runner/.test(said) ? TEXT_CODE.syncNoDocument : undefined;
+  if (errno !== undefined) return done(errno);
+  if (said.startsWith(NO_JACK_SERVER)) return done(NO_JACK_SERVER);
+  return done(/wrote no document|cannot run the probe runner/.test(said) ? TEXT_CODE.syncNoDocument : undefined);
 }
 
 /**
@@ -788,6 +816,11 @@ export interface SyncEntry {
   readonly seconds: number;
   /** The shipped set the plugins were taken from, when they were not measured here. */
   readonly distributed?: string;
+  /**
+   * The plugins stand on records of the same version whose files are other ones than those installed, which `files` holds
+   * ({@link sameVersionDecision}). Such an entry has no pin, and no pass measures its files into those records.
+   */
+  readonly sameVersion?: true;
   /** How the machine was when the item was measured; absent: quiet. */
   readonly runCondition?: RunCondition;
   /**
@@ -894,12 +927,16 @@ export interface SyncContext {
   readonly log: (line: string) => void;
   /** The run of `plugin-hostd --pin-files`, a stand-in in tests. */
   readonly pinFilesRun?: PinFilesRun;
+  /** How the version of an installed LV2 plugin is read: lilv itself unless a test stands in. */
+  readonly lv2Version?: Lv2Version;
   /** The isolated step, a stand-in in tests. */
   readonly isolatedRunner?: IsolatedRunner;
   /** The pool step, a stand-in in tests. */
   readonly poolRunner?: PoolRunner;
   /** The LV2 admissions (mod-host, jalv, the adapter), a stand-in in tests; absent, the installed hosts. */
   readonly admissions?: AdmissionRuns;
+  /** The run is on the spool's idle fallback (one cpu, the audio cpus not known): a probe that runs out of time is the cpu's, not the plugin's; nothing of it is recorded. */
+  readonly idleFallback?: boolean;
   /** The engine runs meanwhile ({@link MEASURED_UNDER_LOAD}): no record is put into the store. */
   readonly underLoad?: boolean;
   /** Nothing plays meanwhile: the probe may measure at real-time priority. */
@@ -1147,13 +1184,19 @@ export function recordToPut(record: QualificationRecord, pin: PinEntry | undefin
 
 /**
  * Each judged run of a pass as the plugins it qualified: the record written, the pin taken, the outcome.
+ * `stated` is the version the plugin's descriptor states, which a CLAP probe output does not name, with the digests of the bytes
+ * that state it: a run of other bytes has a record without it, since the file was replaced after its scan.
  * PRE: none (no run is answered an empty list). POST: at most one plugin a run, and at least one when there is a run.
  */
-function judgedPlugins(ctx: SyncContext, item: SyncItem, runs: readonly { bytes: Buffer; judgment: Judgment; stderr?: readonly Buffer[] }[], describeProblem?: string, slowLoad?: RunStep): SyncPlugin[] {
+function judgedPlugins(ctx: SyncContext, item: SyncItem, runs: readonly { bytes: Buffer; judgment: Judgment; stderr?: readonly Buffer[] }[], describeProblem?: string, slowLoad?: RunStep, stated?: { readonly version: string; readonly digests: readonly string[] }): SyncPlugin[] {
   const host = ctx.settings.hostProfile.id;
+  // the runs are of one plugin's binary: its package is asked once
+  const owner = runs[0] === undefined ? null : packageOwnerOf(runs[0].judgment.output.binary.path, ctx.env as NodeJS.ProcessEnv);
   const entries = runs.map(({ bytes, judgment }) => {
+    const sameBytes = stated?.digests.includes(judgment.output.binary.sha256) === true;
+    if (stated !== undefined && stated.digests.length > 0 && !sameBytes) ctx.log(`${judgment.output.plugin.id}: the file changed after its scan; its record states no version`);
     // the probe output is evidence the record names (its name, SHA-256 and size); no copy of it is kept beside the store
-    const record = buildQualificationRecord(judgment, { file: probeCopyFileName(judgment.output), sha256: sha256Hex(bytes), bytes: bytes.length }, QUICK_NOT_MEASURED);
+    const record = buildQualificationRecord(judgment, { file: probeCopyFileName(judgment.output), sha256: sha256Hex(bytes), bytes: bytes.length }, QUICK_NOT_MEASURED, owner, undefined, sameBytes ? stated?.version : undefined);
     const key: ShadowKey = { sha256: record.binary.sha256, format: record.plugin.format, uri: record.plugin.id, offer: judgment.output.offer.id, hostClass: ctx.settings.hostClass };
     const steps = baseSteps(record, describeProblem);
     // the slow-load run happened: the record says so, and a record of every cell timed out that lacks it is a judge's of before the run
@@ -1277,17 +1320,28 @@ export function timedOutLoading(runs: readonly { readonly judgment: Pick<Judgmen
  * once more, its first cell alone, under {@link SLOW_LOAD_FACTOR} times the budget. One that instantiates then is measured whole
  * under that longer clock, and its record says so (`limits`); one that times out again is a hang, and the first pass is what is
  * recorded. A hang costs the sweep one longer run beyond its cells, never a longer run per cell.
+ * PRE: the context is the run's; `uri` names the target. POST: the pass of the target, and a failure instead of runs for a probe that timed out on the idle fallback.
  */
 function measuredPass(ctx: SyncContext, uri: string, target: Parameters<typeof qualifyTargets>[0][number], env: Readonly<Record<string, string | undefined>>): { readonly pass: ReturnType<typeof runPass>; readonly slowLoad?: RunStep } {
+  if (typeof uri !== "string" || uri === "") throw new TypeError("measuredPass: a target uri");
+  const done = <T extends { readonly pass: ReturnType<typeof runPass> }>(r: T): T => {
+    ensure(ctx.idleFallback !== true || r.pass.runs.every((run) => run.judgment.output.grid.every((c) => c.outcome !== probeOutcome("probeTimeout"))), "measuredPass: on the idle fallback no timed-out run is handed on to be recorded");
+    return r;
+  };
   const first = runPass(ctx, target, env);
-  if (!timedOutLoading(first.runs)) return { pass: first };
+  // one idle cpu is slow by construction: a probe that ran out of time there says nothing of the plugin, and no record of it is made
+  if (ctx.idleFallback === true && first.runs.some((r) => r.judgment.output.grid.some((c) => c.outcome === probeOutcome("probeTimeout")))) {
+    ctx.log(`${uri}: ${IDLE_FALLBACK_TIMEOUT}`);
+    return done({ pass: { ...first, runs: [], failures: [{ uri, problem: IDLE_FALLBACK_TIMEOUT }] } });
+  }
+  if (!timedOutLoading(first.runs)) return done({ pass: first });
   const budget = ctx.settings.budgetS;
   const longer = budget * SLOW_LOAD_FACTOR;
   ctx.log(`${uri}: timed out under ${String(budget)} s before instantiating: a slow load or a hang; one cell once more under ${String(longer)} s tells them apart`);
   const oneCell = runPass(ctx, target, env, { wallS: longer, cellsPerPluginBudget: 1 });
   if (oneCell.runs.length === 0 || timedOutLoading(oneCell.runs)) {
     ctx.log(`${uri}: timed out under ${String(longer)} s too; recorded as the run under ${String(budget)} s`);
-    return { pass: first, slowLoad: { step: RUN_STEP.slowLoad, result: SLOW_LOAD_RESULT.timedOut, detail: `timed out before instantiating under ${String(budget)} s and under ${String(longer)} s` } };
+    return done({ pass: first, slowLoad: { step: RUN_STEP.slowLoad, result: SLOW_LOAD_RESULT.timedOut, detail: `timed out before instantiating under ${String(budget)} s and under ${String(longer)} s` } });
   }
   ctx.log(`${uri}: instantiated under ${String(longer)} s: a slow load; measured whole under that clock`);
   return { pass: runPass(ctx, target, env, { wallS: longer }), slowLoad: { step: RUN_STEP.slowLoad, result: SLOW_LOAD_RESULT.instantiated, detail: `timed out before instantiating under ${String(budget)} s; measured under ${String(longer)} s` } };
@@ -1366,19 +1420,17 @@ function qualifyClap(ctx: SyncContext, item: SyncItem): SyncPlugin[] {
   if (item.format !== "clap" || item.files[0] === undefined) throw new TypeError(`qualifyClap: ${item.key} is no CLAP item`);
   const file = join(item.root, item.files[0]!);
   const fileUri = clapAddress(file);
-  let tool: string;
+  // the scanner lists the plugins of the file in a child of its own, and says how that child ended
+  let scan;
   try {
-    tool = clapQualifyTools(ctx.env, existsSync).tool;
+    scan = runClapScanOfBytes(file, ctx.env, ctx.settings.budgetS);
   } catch (e) {
     return [{ uri: fileUri, outcome: "unmeasured", code: SYNC_CODE.notMeasured, detail: (e as Error).message }];
   }
-  // the scanner lists the plugins of the file in a child of its own, and says how that child ended
-  const r = spawnSync(tool, ["--json", file], { encoding: "utf8", timeout: Math.max(ctx.settings.budgetS, 35) * 1000, killSignal: "SIGKILL", maxBuffer: 64 << 20, env: withRunHome(process.env) });
+  const r = scan.run;
   let scanned;
   try {
-    if (r.error !== undefined) throw r.error;
-    scanned = parseClapScan(r.stdout).files.find((f) => resolve(f.path) === file);
-    if (scanned === undefined) throw new Error("the scan holds no entry for the file");
+    scanned = scannedFile(r, file);
   } catch (e) {
     const hung = (r.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT";
     return [{ uri: fileUri, outcome: hung ? "hung" : "unmeasured", code: hung ? SYNC_CODE.scanHung : SYNC_CODE.notMeasured, detail: (e as Error).message }];
@@ -1387,6 +1439,8 @@ function qualifyClap(ctx: SyncContext, item: SyncItem): SyncPlugin[] {
     const hung = /timed out/.test(scanned.error);
     return [{ uri: fileUri, outcome: hung ? "hung" : "crashed", code: hung ? SYNC_CODE.scanHung : SYNC_CODE.scanCrashed, detail: scanned.error }];
   }
+  if ("unknown" in scan) ctx.log(`${fileUri}: its records state no version: ${scan.unknown}`);
+  const digests = "unknown" in scan ? [] : scan.digests;
   const descriptorFailed = writeClapDescriptors(ctx, r.stdout);
   const out: SyncPlugin[] = [];
   for (const p of scanned.plugins) {
@@ -1398,7 +1452,7 @@ function qualifyClap(ctx: SyncContext, item: SyncItem): SyncPlugin[] {
     const { pass, slowLoad } = measuredPass(ctx, uri, { format: "clap", uri: clapKey(p.id), bundle: item.root, binary: item.files[0]!, binaryPath: file }, ctx.env);
     for (const f of pass.failures) out.push({ uri, outcome: "unmeasured", code: SYNC_CODE.notMeasured, detail: f.problem });
     const problem = descriptorFailed(p.id);
-    out.push(...judgedPlugins(ctx, item, pass.runs, problem, slowLoad).map((j) => (problem === undefined ? j : { ...j, descriptorProblem: problem })));
+    out.push(...judgedPlugins(ctx, item, pass.runs, problem, slowLoad, { version: p.version, digests }).map((j) => (problem === undefined ? j : { ...j, descriptorProblem: problem })));
   }
   ensure(out.every((o) => o.uri.startsWith(fileUri)), "qualifyClap: every plugin is addressed under its file");
   return out;
@@ -1432,6 +1486,8 @@ export function qualifyItem(ctx: SyncContext, item: SyncItem, files: readonly Fi
  * The isolated steps the records of a state still owe, each extending its record's run. A plugin's pin follows its step, and
  * a step that could not run stays owed: the next pass tries it again.
  *
+ * An entry on records of the same version ({@link SyncEntry.sameVersion}) owes none: its files are not the records'.
+ *
  * PRE: `state.entries` is an object of entries, each with its list of plugins; anything else is refused by a throw.
  * POST: the counts are whole and not negative, and every entry keeps its key and its number of plugins (checked); the
  * state is the one given exactly when every count is 0.
@@ -1444,7 +1500,7 @@ export function isolatedPass(ctx: SyncContext, state: SyncState): { readonly sta
   const host = ctx.settings.hostProfile.id;
   const entries: Record<string, SyncEntry> = {};
   for (const [key, entry] of Object.entries(state.entries)) {
-    entries[key] = {
+    entries[key] = entry.sameVersion === true ? entry : {
       ...entry,
       plugins: entry.plugins.map((p) => {
         if (p.record === undefined) return p;
@@ -1558,6 +1614,8 @@ type StoredTaken = {
    * 0.23.2 to 0.23.4, filed as `file/1`), with the pin list now.
    */
   carry?: { readonly whole: readonly string[]; readonly stated: readonly string[]; readonly now: readonly PinNow[] };
+  /** The version installed, when the record is an older one of that version and not of the installed files ({@link sameVersionDecision}). */
+  sameVersion?: string;
 };
 
 type StoredDecision = { readonly taken: readonly StoredTaken[] } | { readonly reason: RequalifyReason; readonly detail: string };
@@ -1609,7 +1667,8 @@ function unfitRecord(whole: StoredRecord, cells: readonly GridCell[]): { readonl
  * Each reason is said on `ctx.log` as the sync says it. {@link takeStored} applies a decision; the queue reads one.
  *
  * A shipped record measured later than this machine's of the same key and files answers in its place (#138); when the
- * records do not apply with it, they are asked as the store gives them, this machine's own first.
+ * records do not apply with it, they are asked as the store gives them, this machine's own first. Only when no record is of the
+ * installed files is a record of the same version asked for ({@link sameVersionDecision}).
  *
  * PRE: the item is one plugin or one `.clap`: it has a uri or a file; anything else is refused by a throw.
  * POST: a decision with records names each key once (checked).
@@ -1629,7 +1688,128 @@ function storedDecision(ctx: SyncContext, item: SyncItem): StoredDecision {
       return once(decision);
     }
   }
-  return once(decideStored(ctx, item, new Map()));
+  const decision = decideStored(ctx, item, new Map());
+  return once("reason" in decision && decision.reason === "no-record" ? (sameVersionDecision(ctx, item) ?? decision) : decision);
+}
+
+/** The records that say their version, of a class and by format and uri, read once per store. */
+const versionedRecordsOf = new WeakMap<QualificationStore, Map<string, ReadonlyMap<string, readonly StoredRecord[]>>>();
+
+/**
+ * The records of the machine's class that say a known version, by format and uri: the user layer over the base, and the shipped
+ * ones the user layer hides, which may be measured later (#138). One query of the store a run.
+ *
+ * PRE: none (a machine of no class has none).
+ * POST: every record is of the class, with a known version (checked).
+ */
+function versionedRecords(ctx: Pick<SyncContext, "store" | "settings">): ReadonlyMap<string, readonly StoredRecord[]> {
+  const { hostClass } = ctx.settings;
+  const held = versionedRecordsOf.get(ctx.store) ?? new Map<string, ReadonlyMap<string, readonly StoredRecord[]>>();
+  versionedRecordsOf.set(ctx.store, held);
+  const at = `${hostClass} ${cellKey(syncCells(ctx.settings)[0]!)}`;
+  const known = held.get(at);
+  if (known !== undefined) return known;
+  const scope = ctx.store.scopeRecords().filter((r) => r.host_class === hostClass && versionKnown(r.record.testedVersion));
+  const hidden = scope.filter((r) => r.layer === "user").flatMap((r) => ctx.store.shippedAt(hostClass, syncCells(ctx.settings)[0]!).get(keyId(shadowKeyOf(r))) ?? []).filter((r) => versionKnown(r.record.testedVersion));
+  const out = new Map<string, StoredRecord[]>();
+  for (const r of [...scope, ...hidden]) {
+    const name = `${r.format}\0${r.uri}`;
+    out.set(name, [...(out.get(name) ?? []), r]);
+  }
+  ensure([...out.values()].flat().every((r) => r.host_class === hostClass && versionKnown(r.record.testedVersion)), "versionedRecords: records of the class with a known version");
+  held.set(at, out);
+  return out;
+}
+
+/**
+ * Why plugin-hostd could take no verdict from an older record, `undefined` when it can. It would ask for the plugin's check, and a
+ * sync that kept the record would answer it with nothing. A record of the installed files is not asked this: it is what was measured.
+ * A record that rates the plugin unsuitable for `host` ({@link ratedUnsuitable}), a crash above all, refuses it with or without a run alone.
+ * PRE: `result` is the store's row of `record` (a TypeError otherwise).
+ * POST: `undefined` only for a record that gives a whole pin (checked).
+ */
+function wordlessWhy(record: QualificationRecord, result: StoredResult, host: string): string | undefined {
+  if (result.sha256 !== record.binary.sha256) throw new TypeError("wordlessWhy: the row is the record's own");
+  if (!givesPin(result)) return "it gives no pin";
+  if (!ratedUnsuitable(record, host) && record.run?.steps.some((s) => s.step === RUN_STEP.isolated && s.result === ISOLATED_RESULT.notRun) === true) return "its run alone was never made";
+  ensure(givesPin(result), "wordlessWhy: a record that is used gives a pin");
+  return undefined;
+}
+
+/**
+ * What the older records of the installed version decide for an item no record holds the files of: a rebuild of one version
+ * keeps its record ("The same version, rebuilt" of the overview). `undefined` when they decide nothing: the version is new or not
+ * known, a plugin of the `.clap` has no such record, or plugin-hostd cannot name the item's files. The record measured last
+ * decides, a crash or a refusal included ({@link newestOfVersion}); one this machine cannot use, or that gives plugin-hostd no pin
+ * or no word on running alone ({@link wordlessWhy}), has its reason, and the item is measured. The installed file is read for its version only when the store holds a record it could match.
+ *
+ * PRE: the item is one plugin or one `.clap`: it has a uri or a file; anything else is refused by a throw.
+ * POST: every record taken is of the version installed (checked).
+ */
+function sameVersionDecision(ctx: SyncContext, item: SyncItem): StoredDecision | undefined {
+  if (item.uri === undefined && item.files[0] === undefined) throw new TypeError("sameVersionDecision: an item with a uri or a file is given");
+  const records = versionedRecords(ctx);
+  const of = (id: string): readonly StoredRecord[] => records.get(`${item.format}\0${id}`) ?? [];
+  let versions: ReadonlyMap<string, string> | undefined;
+  if (item.format === "clap") {
+    if (![...records.keys()].some((k) => k.startsWith("clap\0"))) return undefined;
+    versions = installedClapVersions(join(item.root, item.files[0]!), ctx.env, ctx.settings.budgetS, ctx.log);
+  } else {
+    if (of(item.uri!).length === 0) return undefined;
+    const version = (ctx.lv2Version ?? LILV_VERSION)(item.uri!, item.root);
+    versions = versionKnown(version) ? new Map([[item.uri!, version]]) : undefined;
+  }
+  if (versions === undefined) return undefined;
+  const host = ctx.settings.hostProfile.id;
+  const newest: StoredRecord[] = [];
+  for (const [id, version] of versions) {
+    const r = newestOfVersion(of(id), version, host);
+    if (r === undefined) return undefined;
+    newest.push(r);
+  }
+  if (!hostdPinFiles(storedUri(item, { uri: newest[0]!.uri, format: item.format }), ctx.settings.lv2Dirs, ctx.env, ...(ctx.pinFilesRun === undefined ? [] : [ctx.pinFilesRun])).ok) return undefined;
+  const cells = syncCells(ctx.settings);
+  const at = new Date().toISOString();
+  const taken: StoredTaken[] = [];
+  for (const r of newest) {
+    const key = shadowKeyOf(r);
+    // of a key measured at other cells in another set, the record that answers the machine's cell is asked
+    const whole = unfitRecord(r, cells)?.reason === "cell-unmeasured" ? (ctx.store.recordAt(key, cells[0]!) ?? r) : r;
+    const fit = fitForHere(whole, cells, host, at);
+    const result = ctx.store.results({ format: item.format, hostClass: key.hostClass, uri: key.uri }).find((x) => keyId(shadowKeyOf(x)) === keyId(key));
+    const wordless = result === undefined ? "the store lists no result of it" : wordlessWhy(whole.record, result, host);
+    if ("reason" in fit || result === undefined || wordless !== undefined) {
+      const line = `stored: ${keyLabel(key)}: the record of the same version ${versions.get(key.uri)!}: ${"reason" in fit ? fit.why : wordless!}; measured here`;
+      ctx.log(line);
+      return { reason: "reason" in fit ? fit.reason : "no-record", detail: line };
+    }
+    taken.push({ key, whole, record: fit.record, result, sameVersion: versions.get(key.uri)! });
+  }
+  ensure(taken.length === versions.size && taken.every((t) => t.sameVersion === versions.get(t.key.uri) && t.whole.record.testedVersion === t.sameVersion), "sameVersionDecision: every record taken is of the version installed");
+  return { taken };
+}
+
+/**
+ * A stored record judged again for this machine from its rows, or why it cannot serve it. Its figures are carried across and
+ * judged under today's rules, as an upgrade's are (`--rejudge`): a verdict of an older judge is never taken as it stands.
+ *
+ * PRE: the machine's cells are given, one or more; anything else is refused by a throw.
+ * POST: a record that serves has no unmeasured verdict for `host` (checked).
+ */
+function fitForHere(whole: StoredRecord, cells: readonly GridCell[], host: string, at: string): { readonly record: QualificationRecord } | { readonly reason: RequalifyReason; readonly why: string } {
+  if (cells.length === 0) throw new TypeError("fitForHere: the machine's cells are given");
+  const unfit = unfitRecord(whole, cells);
+  if (unfit !== undefined) return unfit;
+  let record: QualificationRecord;
+  try {
+    record = rejudgeFromRows(whole, { host, by: rejudgeToolName(), at }).record;
+  } catch (e) {
+    return { reason: "rules-newer", why: (e as Error).message };
+  }
+  const v = record.verdicts.find((x) => x.host === host);
+  if (v !== undefined && outcomeOfVerdict(v) === "unmeasured") return { reason: "rules-newer", why: `judged again, ${v.deciding ?? "unknown"} for ${host}` };
+  ensure(v === undefined || outcomeOfVerdict(v) !== "unmeasured", "fitForHere: a record that serves is judged for the host");
+  return { record };
 }
 
 /**
@@ -1657,10 +1837,7 @@ function decideStored(ctx: SyncContext, item: SyncItem, later: LaterShipped, lat
     const detail = match.lines.join("; ");
     return match.why === "bytes" ? { reason: "no-record", detail } : match.why === "cell" ? { reason: "cell-unmeasured", detail } : match.why === "host" ? { reason: "host-unmeasured", detail } : { reason: "unmeasured-at-source", detail };
   }
-  // The records were judged by the plugin-qualify that measured them. Their figures are carried across and judged again
-  // under today's rules from their rows, as an upgrade's are (`--rejudge`): a verdict of an older judge is never taken as
-  // it stands. A record today's judge cannot decide for this host is measured here.
-  const by = rejudgeToolName();
+  // a record today's judge cannot decide for this host is measured here
   const at = new Date().toISOString();
   const cells = syncCells(ctx.settings);
   const machineCell = cells[0]!;
@@ -1673,16 +1850,9 @@ function decideStored(ctx: SyncContext, item: SyncItem, later: LaterShipped, lat
     const label = keyLabel(key);
     const whole = later.get(keyId(key)) ?? ctx.store.recordAt(key, machineCell);
     if (whole === undefined) return said("cell-unmeasured", `stored: ${label}: no record of it answers ${cellKey(machineCell)}; measured here`);
-    const unfit = unfitRecord(whole, cells);
-    if (unfit !== undefined) return said(unfit.reason, `stored: ${label}: ${unfit.why}; measured here`);
-    let record: QualificationRecord;
-    try {
-      record = rejudgeFromRows(whole, { host, by, at }).record;
-    } catch (e) {
-      return said("rules-newer", `stored: ${label}: ${(e as Error).message}; measured here`);
-    }
-    const v = record.verdicts.find((x) => x.host === host);
-    if (v !== undefined && outcomeOfVerdict(v) === "unmeasured") return said("rules-newer", `stored: ${label}: judged again, ${v.deciding ?? "unknown"} for ${host}; measured here`);
+    const fit = fitForHere(whole, cells, host, at);
+    if ("reason" in fit) return said(fit.reason, `stored: ${label}: ${fit.why}; measured here`);
+    const record = fit.record;
     const words = match.viaWhole.get(keyId(key));
     const mislabelled = match.stated.get(keyId(key));
     taken.push({ key, whole, record, result: results.find((r) => keyId(shadowKeyOf(r)) === keyId(key))!, ...((words === undefined && mislabelled === undefined) || !named.ok ? {} : { carry: { whole: words ?? [], stated: mislabelled ?? [], now: named.files } }) });
@@ -1725,8 +1895,11 @@ export function migrationOwed(ctx: SyncContext, item: SyncItem, entry: SyncEntry
  * taken must (#317). Its descriptors are written as a measured item's are: a `.clap` is scanned for them (the scan lists the
  * plugins and measures nothing), an LV2 plugin joins the run's descriptor pass.
  *
+ * A record of the same version ({@link sameVersionDecision}) is named by the entry and left as it is: nothing is put in the
+ * store, and there is no pin, since a pin of the installed files would be written into that record.
+ *
  * PRE: `files` is the list the state holds of the item; anything else is refused by a throw.
- * POST: every plugin of the entry names the record it was taken from (checked).
+ * POST: every plugin of the entry names the record it was taken from, and one of the same version has no pin (checked).
  */
 function takeStored(ctx: SyncContext, item: SyncItem, files: readonly FileDigest[], decided?: StoredDecision): SyncEntry | undefined {
   if (!Array.isArray(files)) throw new TypeError("takeStored: the item's list of files is given");
@@ -1759,6 +1932,7 @@ function takeStored(ctx: SyncContext, item: SyncItem, files: readonly FileDigest
     }
     // a record already in this scope's layer stands; one of the base is carried into the layer, judged again. A record
     // the writer refuses is named and skipped: the base still holds it, so its pin is the base record's (#205)
+    else if (entry.sameVersion !== undefined) ctx.log(`stored: ${storedUri(item, result)}: no record of these files; the record of the same version ${entry.sameVersion} stands (${keyLabel(key)}, measured ${whole.record.measuredAt})`);
     else if (whole.layer === "base" || JSON.stringify(whole.record) !== JSON.stringify(record)) {
       // an older record of this machine's would go on hiding the base's: it is taken out, so that the base answers (#138), but
       // only when the writer refused THIS record. A put that failed otherwise (a lock, a disk) says nothing of the record, and
@@ -1775,12 +1949,13 @@ function takeStored(ctx: SyncContext, item: SyncItem, files: readonly FileDigest
     }
     const v = record.verdicts.find((x) => x.host === host);
     if (v === undefined) continue; // the other tier's record: carried, and no plugin of the sweep
-    const pin = pinOfStored(item, { ...result, verdicts: [{ host, rating: v.rating, deciding: v.deciding ?? null, measured: v.measured ? 1 : 0, qualified: v.qualified ? 1 : 0 }] }, host, v.reasons);
+    const pin = entry.sameVersion !== undefined ? undefined : pinOfStored(item, { ...result, verdicts: [{ host, rating: v.rating, deciding: v.deciding ?? null, measured: v.measured ? 1 : 0, qualified: v.qualified ? 1 : 0 }] }, host, v.reasons);
     plugins.push({ uri: storedUri(item, result), outcome: outcomeOfVerdict(v), ...(v.deciding === undefined ? {} : { code: v.deciding }), ...(pin === undefined ? {} : { pin }), record: key });
   }
-  ensure(plugins.every((p) => p.record !== undefined), "takeStored: every plugin names its record");
+  const sameVersion = taken.some((t) => t.sameVersion !== undefined);
+  ensure(plugins.every((p) => p.record !== undefined && (!sameVersion || p.pin === undefined)), "takeStored: every plugin names its record, and one of the same version has no pin");
   const all = digestFiles(item.root, item.files, files) ?? [...files];
-  const entry: SyncEntry = { format: item.format, root: item.root, files: all, plugins, qualifiedAt: new Date(started).toISOString(), seconds: (Date.now() - started) / 1000, distributed: taken.find((t) => typeof t.whole.set === "string")?.whole.set ?? "store" };
+  const entry: SyncEntry = { format: item.format, root: item.root, files: all, plugins, qualifiedAt: new Date(started).toISOString(), seconds: (Date.now() - started) / 1000, distributed: taken.find((t) => typeof t.whole.set === "string")?.whole.set ?? "store", ...(sameVersion ? { sameVersion } : {}) };
   return item.format === "clap" ? describedClap(ctx, item, entry) : entry;
 }
 
@@ -1789,11 +1964,14 @@ function takeStored(ctx: SyncContext, item: SyncItem, files: readonly FileDigest
  * writing nothing; `undefined` when there is none, or none that applies here, which `ctx.laterUnusable` then names. Such an
  * entry owes no measurement: a shipped record this machine cannot use leaves it as it stands.
  *
+ * An entry on records of the same version has none: a record of its key is of other files than those installed.
+ *
  * PRE: the entry has its list of plugins; anything else is refused by a throw.
  * POST: a decision takes one record or more, each of the bytes of a record the entry names (checked).
  */
 function laterDecision(ctx: SyncContext, item: SyncItem, entry: SyncEntry): { readonly taken: readonly StoredTaken[] } | undefined {
   if (!Array.isArray(entry.plugins)) throw new TypeError("laterDecision: an entry with its plugins is given");
+  if (entry.sameVersion === true) return undefined;
   const mine = new Set(entry.plugins.flatMap((p) => (p.record === undefined ? [] : [p.record.sha256])));
   const later = [...laterShipped(ctx, item)].filter(([, r]) => mine.has(r.sha256));
   if (later.length === 0) return undefined;
@@ -1895,13 +2073,12 @@ function scanClapDescriptors(ctx: SyncContext, item: SyncItem, only?: ReadonlySe
     return () => problem;
   };
   const file = join(item.root, item.files[0]!);
-  let tool: string;
+  let r;
   try {
-    tool = clapQualifyTools(ctx.env, existsSync).tool;
+    r = runClapScan(file, ctx.env, ctx.settings.budgetS);
   } catch (e) {
     return failedAll((e as Error).message);
   }
-  const r = spawnSync(tool, ["--json", file], { encoding: "utf8", timeout: Math.max(ctx.settings.budgetS, 35) * 1000, killSignal: "SIGKILL", maxBuffer: 64 << 20, env: withRunHome(process.env) });
   if (r.error !== undefined || r.status !== 0) return failedAll(`the scan ended ${r.error?.message ?? `with exit ${String(r.status)}`}`);
   return writeClapDescriptors(ctx, r.stdout, only);
 }
@@ -1937,7 +2114,7 @@ function storedId(format: SyncEntry["format"], p: SyncPlugin): string | undefine
  * - A plugin that is still there: a record of its earlier bytes goes only when the store, asked now, holds a record with
  *   figures of the bytes of every installed copy, for the same tier and host class. A run that brought none (no scanner, no
  *   JACK server, an engine that played, a crash, no memory, no time, a writer that refused) leaves the old one, which every
- *   reader knows for a record of other bytes. A `.clap` no scan could list holds the plugins it held in the state before.
+ *   reader knows for a record of other bytes. A copy that stands on a record of the same version replaces none. A `.clap` no scan could list holds the plugins it held in the state before.
  * - A plugin that is gone, named by the state before and not by the state after: its records of this host class go, whichever
  *   the tier. One of another class (`judge --host-class`, a store shared with or copied from another machine) stays: this
  *   machine's directories say nothing about that one, and no run here could make it again. (The records of a `.clap`
@@ -1960,7 +2137,7 @@ export function pruneStale(settings: Pick<SyncSettings, "descriptorDir" | "hostC
   // every installed copy of a plugin, with the record the state names for it: none when no run brought one
   const installed = Object.entries(after.entries).flatMap(([at, e]) => e.plugins.flatMap((p) => {
     const id = storedId(e.format, p);
-    return (id === undefined ? idsOf(before.entries[at]) : [id]).map((uri) => ({ name: nameOf(e.format, uri), uri, record: p.record, files: e.files }));
+    return (id === undefined ? idsOf(before.entries[at]) : [id]).map((uri) => ({ name: nameOf(e.format, uri), uri, record: p.record, sameVersion: e.sameVersion === true, files: e.files }));
   }));
   const kept = new Set(installed.flatMap((c) => c.record ?? []).map(keyId));
   const userRecords = store.userRecords();
@@ -1980,7 +2157,7 @@ export function pruneStale(settings: Pick<SyncSettings, "descriptorDir" | "hostC
   const copiesOf = (k: ShadowKey) => installed.filter((c) => c.name === nameOf(k.format, k.uri));
   const gone = userRecords.filter((r) => !kept.has(keyId(shadowKeyOf(r))) && !carriedAway(r)).map(shadowKeyOf).filter((key) => {
     const copies = copiesOf(key);
-    return copies.length === 0 ? key.hostClass === settings.hostClass && known.has(nameOf(key.format, key.uri)) : copies.every((c) => holdsNew(key, c.record));
+    return copies.length === 0 ? key.hostClass === settings.hostClass && known.has(nameOf(key.format, key.uri)) : copies.every((c) => !c.sameVersion && holdsNew(key, c.record));
   });
   ensure(gone.every((k) => replaced.has(keyId(k)) || (copiesOf(k).length === 0 && k.hostClass === settings.hostClass)), "pruneStale: a record goes only when the store holds the one that replaces it, or with its plugin and then only one of the run's host class");
   const removed: string[] = [];
@@ -2079,6 +2256,8 @@ export interface SyncSummary {
   readonly refreshed?: number;
   /** `--rejudge`: the records whose verdicts changed, the ones that stood, and the ones that owe a measurement. */
   readonly rejudge?: { readonly changed: number; readonly unchanged: number; readonly owing: number };
+  /** `--fill-versions`: the CLAP records given their version, those that had it, those it is not known of, and those the writer refused. */
+  readonly fillVersions?: FilledVersions;
   /** `--memory-only`: the plugins measured, those whose footprints were already merged, and those no run could read. */
   readonly memoryOnly?: { readonly measured: number; readonly already: number; readonly failed: number };
   /** Every plugin the run measured was unmeasured for this one reason of the machine ({@link machineReason}): the run failed. */
@@ -2198,7 +2377,7 @@ export function notOfferedLines(store: QualificationStore): string[] {
  */
 export function summaryLine(s: SyncSummary): string {
   if (typeof s.seconds !== "number") throw new TypeError("summaryLine: a run's summary is given");
-  const line = `qualified ${String(s.qualified)}, skipped ${String(s.skipped)}, refused ${String(s.refused)}, crashed ${String(s.crashed)}, hung ${String(s.hung)}, unmeasured ${String(s.unmeasured)}, distributed ${String(s.distributed)}${s.takenAgain ? `, taken again ${String(s.takenAgain)}` : ""}${s.migrated ? `, recorded as elf-load/1 ${String(s.migrated)}` : ""}${s.descriptorsOwed ? `, descriptors owed ${String(s.descriptorsOwed)}` : ""}${s.refreshed ? `, pins refreshed ${String(s.refreshed)}` : ""}${s.rejudge === undefined ? "" : `, rejudged ${String(s.rejudge.changed)}, unchanged ${String(s.rejudge.unchanged)}, owing ${String(s.rejudge.owing)}`}${s.memoryOnly === undefined ? "" : `, memory measured ${String(s.memoryOnly.measured)}, already ${String(s.memoryOnly.already)}, failed ${String(s.memoryOnly.failed)}, leaks not measured`}${s.poolOnly === undefined ? "" : `, pool granted ${String(s.poolOnly.cores)}, off ${String(s.poolOnly.off)}, not asked ${String(s.poolOnly.notAsked)}, not run ${String(s.poolOnly.notRun)}`}${s.adapterOnly === undefined ? "" : `, adapter run ${String(s.adapterOnly.measured)}, already ${String(s.adapterOnly.already)}, failed ${String(s.adapterOnly.failed)}`}, ${s.seconds.toFixed(1)} s`;
+  const line = `qualified ${String(s.qualified)}, skipped ${String(s.skipped)}, refused ${String(s.refused)}, crashed ${String(s.crashed)}, hung ${String(s.hung)}, unmeasured ${String(s.unmeasured)}, distributed ${String(s.distributed)}${s.takenAgain ? `, taken again ${String(s.takenAgain)}` : ""}${s.migrated ? `, recorded as elf-load/1 ${String(s.migrated)}` : ""}${s.descriptorsOwed ? `, descriptors owed ${String(s.descriptorsOwed)}` : ""}${s.refreshed ? `, pins refreshed ${String(s.refreshed)}` : ""}${s.rejudge === undefined ? "" : `, rejudged ${String(s.rejudge.changed)}, unchanged ${String(s.rejudge.unchanged)}, owing ${String(s.rejudge.owing)}`}${s.fillVersions === undefined ? "" : `, versions filled ${String(s.fillVersions.filled)}, known ${String(s.fillVersions.known)}, not known ${String(s.fillVersions.unknown)}, refused ${String(s.fillVersions.refused)}`}${s.memoryOnly === undefined ? "" : `, memory measured ${String(s.memoryOnly.measured)}, already ${String(s.memoryOnly.already)}, failed ${String(s.memoryOnly.failed)}, leaks not measured`}${s.poolOnly === undefined ? "" : `, pool granted ${String(s.poolOnly.cores)}, off ${String(s.poolOnly.off)}, not asked ${String(s.poolOnly.notAsked)}, not run ${String(s.poolOnly.notRun)}`}${s.adapterOnly === undefined ? "" : `, adapter run ${String(s.adapterOnly.measured)}, already ${String(s.adapterOnly.already)}, failed ${String(s.adapterOnly.failed)}`}, ${s.seconds.toFixed(1)} s`;
   ensure(!line.includes("\n"), "summaryLine: one line");
   return line;
 }
@@ -2242,7 +2421,107 @@ const againMarker = (stateFile: string): string => `${stateFile}.again`;
 /** The file a package trigger leaves when it ran without systemd (#237): a sweep is owed, the next sync run makes it. */
 export const pendingMarker = (stateFile: string): string => join(dirname(stateFile), "qualify-pending");
 
+/** The line a `--plugin` run prints to stdout once it holds the lock: the spool's budget counts from it, not from the wait. */
+export const LOCK_TAKEN_LINE = "plugin-qualify-sync: lock taken";
+
+/** The exit status of a run every plugin of which the machine left unmeasured (no JACK server, a denied file): not a verdict about any plugin. */
+export const SYNC_EXIT_MACHINE = 70;
+
+/**
+ * What an asked plugin leaves beside the state file while it waits for or holds the lock: one file of its own in the
+ * directory `<state file>.asked`, naming its pid and the start time of that process. The long sweep gives the lock way
+ * between plugins while any such process lives; a file whose process is gone, or is another one that took the pid, is
+ * ignored and removed. No age counts: a live ask is a live process, however long the sweep's item takes.
+ * PRE: `stateFile` is the sync state file path.
+ * POST: the directory of the asks: `<state file>.asked`.
+ */
+export function askedMarker(stateFile: string): string {
+  if (typeof stateFile !== "string" || stateFile === "") throw new TypeError("askedMarker: the state file is named");
+  const path = `${stateFile}.asked`;
+  ensure(path.endsWith(".asked") && path !== ".asked", "askedMarker: a marker beside the state file");
+  return path;
+}
+
+/**
+ * The start time of a process, field 22 of its /proc stat (ticks since boot), the one thing that tells a pid from the
+ * process that took it after it ended.
+ * PRE: `pid` is a whole number above 0. POST: the text of the start time, or undefined when no such process runs.
+ */
+export function processStart(pid: number, proc = "/proc"): string | undefined {
+  if (!Number.isInteger(pid) || pid < 1) throw new RangeError("processStart: a pid");
+  let stat: string;
+  try {
+    stat = readFileSync(join(proc, String(pid), "stat"), "utf8");
+  } catch {
+    return undefined;
+  }
+  // the command name may hold spaces and brackets: the fields count from the last ")"
+  const start = stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
+  ensure(start === undefined || /^\d+$/.test(start), "processStart: a number of ticks");
+  return start;
+}
+
+/**
+ * This process leaves its ask.
+ * PRE: `stateFile` is the sync state file path. POST: the path of the ask's file, written, naming this pid and its start time.
+ */
+export function leaveAsk(stateFile: string): string {
+  if (typeof stateFile !== "string" || stateFile === "") throw new TypeError("leaveAsk: the state file is named");
+  const dir = askedMarker(stateFile);
+  mkdirSync(dir, { recursive: true });
+  const file = join(dir, `${String(process.pid)}-${Math.random().toString(36).slice(2, 10)}`);
+  // written whole under a name the sweep skips, then renamed: the sweep never reads half an ask and files it as dead
+  const temp = join(dir, `.${basename(file)}.tmp`);
+  writeFileSync(temp, `${String(process.pid)} ${processStart(process.pid) ?? ""}\n`);
+  renameSync(temp, file);
+  ensure(existsSync(file), "leaveAsk: the ask is written");
+  return file;
+}
+
+/**
+ * How many asks are alive: those whose process still runs with the start time the file names. A dead ask is removed.
+ * One read of the directory and of each file; a file that goes between the two is not counted.
+ * PRE: `stateFile` is the sync state file path. POST: a count of 0 or more.
+ */
+export function liveAsks(stateFile: string, proc = "/proc"): number {
+  if (typeof stateFile !== "string" || stateFile === "") throw new TypeError("liveAsks: the state file is named");
+  const dir = askedMarker(stateFile);
+  let names: string[];
+  try {
+    names = readdirSync(dir);
+  } catch {
+    return 0;
+  }
+  let live = 0;
+  for (const name of names) {
+    const file = join(dir, name);
+    if (name.startsWith(".")) {
+      // an ask being written: not an ask yet; one older than a minute is of a process that died writing it
+      try {
+        if (Date.now() - statSync(file).mtimeMs > 60_000) rmSync(file, { force: true });
+      } catch { /* gone */ }
+      continue;
+    }
+    let text: string;
+    try {
+      text = readFileSync(file, "utf8");
+    } catch {
+      continue;
+    }
+    const [pid, start] = text.trim().split(" ");
+    const alive = pid !== undefined && /^\d+$/.test(pid) && Number(pid) > 0 && start !== undefined && start !== "" && processStart(Number(pid), proc) === start;
+    if (alive) live++;
+    else rmSync(file, { force: true });
+  }
+  ensure(live >= 0 && live <= names.filter((n) => !n.startsWith(".")).length, "liveAsks: a count of the asks read");
+  return live;
+}
+
 export interface SyncRunOptions {
+  /** Called once the run holds the lock (a `--plugin` run says so, so its caller's budget counts from here and not from the wait). */
+  readonly onLocked?: () => void;
+  /** Called by a sweep before each plugin: true when it gave the lock way to an asked plugin and took it back (the state is then read again). */
+  readonly between?: () => Promise<boolean>;
   /** After a full run, write each recorded, pinned plugin into plugin-db's store (#73); `system` names the service's store. */
   readonly store?: { readonly system: boolean; readonly run?: PluginDbRun };
   /** The qualification store of the run, a stand-in in tests; else the scope's own, through its commands. */
@@ -2252,6 +2531,8 @@ export interface SyncRunOptions {
   readonly refreshOnly?: boolean;
   /** `--rejudge`: derive the verdicts again from the records' figures; measure nothing. */
   readonly rejudge?: boolean;
+  /** `--fill-versions`: only put the version in the CLAP records that have none; measure nothing. */
+  readonly fillVersions?: boolean;
   /** `--memory-only`: take only the footprints; `force` takes those already merged again. */
   readonly memoryOnly?: boolean;
   /** The isolated step, a stand-in in tests. */
@@ -2264,6 +2545,8 @@ export interface SyncRunOptions {
   readonly poolOnly?: boolean;
   /** `--plugin`: qualify this one plugin, by plugin-hostd's uri of it, and no other. */
   readonly plugin?: string;
+  /** The run is on the spool's idle fallback ({@link SyncContext.idleFallback}); `PLUGIN_QUALIFY_IDLE_FALLBACK=1` sets it for the command. */
+  readonly idleFallback?: boolean;
   /** `--under-load`: the engine runs meanwhile ({@link MEASURED_UNDER_LOAD}). */
   readonly underLoad?: boolean;
   /** `--quiet-machine`: nothing plays meanwhile, so the probe may measure at real-time priority. */
@@ -2278,6 +2561,8 @@ export interface SyncRunOptions {
   readonly probeRun?: ProbeRun;
   /** How LV2 plugins are resolved to the bundle a host loads: lilv itself unless a test stands in (#199). */
   readonly lv2Resolve?: Lv2Resolve;
+  /** How the version of an installed LV2 plugin is read: lilv itself unless a test stands in. */
+  readonly lv2Version?: Lv2Version;
   /** The LV2 admissions, a stand-in in tests (a machine with no JACK server); absent, the installed hosts. */
   readonly admissions?: AdmissionRuns;
   /** What a plugin left unmeasured for want of a JACK server needs, now: {@link machinePrecondition} unless a test stands in. */
@@ -2291,10 +2576,30 @@ export interface SyncRunOptions {
 /**
  * One run under the lock: waits for a run in progress, or with `wait` false leaves a marker for it and returns
  * `undefined`. The holder runs once more at its end for every marker left meanwhile.
+ * PRE: `settings` are resolved settings; `options.plugin`, when given, names the one plugin asked for.
+ * POST: the summary of the run, or undefined when a run was in progress and `wait` was false; an asked run holds the lock, has said so (`onLocked`) and has removed its marker before it releases the lock; a sweep gives the lock way between plugins to an asked run.
  */
 export async function runSync(settings: SyncSettings, options: SyncRunOptions = {}): Promise<SyncSummary | undefined> {
+  if (typeof settings.stateFile !== "string" || settings.stateFile === "") throw new TypeError("runSync: the settings name a state file");
+  const summary = await heldRun(settings, options);
+  ensure(summary === undefined || typeof summary.seconds === "number", "runSync: a summary, or none for a run left to its holder");
+  return summary;
+}
+
+/**
+ * The run under its lock, as {@link runSync} calls it.
+ * PRE: a state file. POST: the summary, or undefined for a run left to its holder; the lock is released.
+ */
+async function heldRun(settings: SyncSettings, options: SyncRunOptions): Promise<SyncSummary | undefined> {
+  if (settings.stateFile === "") throw new TypeError("heldRun: a state file");
+  const done = (s: SyncSummary | undefined): SyncSummary | undefined => {
+    ensure(s === undefined || typeof s.seconds === "number", "heldRun: a summary or none");
+    return s;
+  };
   const log = options.log ?? (() => {});
   const marker = againMarker(settings.stateFile);
+  // one asked plugin goes before the long sweep: its ask tells the sweep to give the lock way between plugins
+  const ask = options.plugin === undefined ? undefined : leaveAsk(settings.stateFile);
   let lock = await takeLock(settings.stateFile, options.wait !== false);
   if (lock === undefined) {
     // the marker first, then the lock once more: a holder that finished in between is not left without a successor
@@ -2302,21 +2607,31 @@ export async function runSync(settings: SyncSettings, options: SyncRunOptions = 
     lock = await takeLock(settings.stateFile, false);
     if (lock === undefined) {
       log(`a run is in progress (${settings.stateFile}.lock); it runs once more at its end over what changed`);
-      return undefined;
+      if (ask !== undefined) rmSync(ask, { force: true });
+      return done(undefined);
     }
   }
+  options.onLocked?.();
+  const gate = { lock };
+  const between = async (): Promise<boolean> => {
+    if (options.plugin !== undefined || liveAsks(settings.stateFile) === 0) return false;
+    await gate.lock.release();
+    while (liveAsks(settings.stateFile) > 0) await new Promise((r) => setTimeout(r, 1000));
+    gate.lock = (await takeLock(settings.stateFile, true))!;
+    return true;
+  };
   try {
     let total: SyncSummary | undefined;
     const dirs = [...settings.clapDirs, ...settings.lv2Dirs];
     for (;;) {
       rmSync(marker, { force: true });
       const signature = directoriesSignature(dirs);
-      const one = await runLocked(settings, options);
+      const one = await runLocked(settings, { ...options, between });
       total = total === undefined ? one : addSummaries(total, one);
       if (!existsSync(marker)) {
         // a pass that went through settles what the trigger left behind (#237)
         rmSync(pendingMarker(settings.stateFile), { force: true });
-        return total;
+        return done(total);
       }
       // a request is for a look at what changed: the timer's rescan asks every 15 minutes, and a run of hours that ran
       // once more for each ask never ended (the Pi, 2026-12-06: 37 runs again, 1640 pins "waiting for the sync")
@@ -2324,12 +2639,14 @@ export async function runSync(settings: SyncSettings, options: SyncRunOptions = 
         log("a run was asked for while this one ran; the plugin directories are as they were when it began, so it does not run again");
         rmSync(marker, { force: true });
         rmSync(pendingMarker(settings.stateFile), { force: true });
-        return total;
+        return done(total);
       }
       log("a run was asked for while this one ran; running once more");
     }
   } finally {
-    await lock.release();
+    // the ask is over before the lock is: the sweep that gave way takes it back only after this
+    if (ask !== undefined) rmSync(ask, { force: true });
+    await gate.lock.release();
   }
 }
 
@@ -2342,7 +2659,7 @@ export interface QueuedPlugin {
 }
 
 /** What `--queue` needs besides the settings: the stand-ins of a test, as a run takes them. */
-export type QueueOptions = Pick<SyncRunOptions, "qualificationStore" | "pinFilesRun" | "lv2Resolve" | "env" | "precondition">;
+export type QueueOptions = Pick<SyncRunOptions, "qualificationStore" | "pinFilesRun" | "lv2Resolve" | "lv2Version" | "env" | "precondition">;
 
 /** The value of `f`, computed at the first call and kept: a precondition is read once a run. */
 function once<T>(f: () => T): () => T {
@@ -2352,7 +2669,7 @@ function once<T>(f: () => T): () => T {
 
 /**
  * The re-qualify queue (#204): for this machine's class and cells, every installed plugin a sync would measure rather
- * than take, with the reason: no record of its bytes (new, or its bytes changed), records of its bytes at no cell or for
+ * than take, with the reason: no record of its bytes nor of its version (new, or a version not known), records of its bytes at no cell or for
  * no host this machine runs, a record from before a rule or pass of today's judge, one the source left unmeasured, one
  * this machine left unmeasured, or a file that cannot be read. A plugin whose record stands, here or in the store, is not
  * in it. Nothing is measured and nothing is written: no state, no pin, no record.
@@ -2364,7 +2681,7 @@ export function requalifyQueue(settings: SyncSettings, options: QueueOptions = {
   if (typeof settings.stateFile !== "string" || settings.stateFile === "") throw new TypeError("requalifyQueue: the settings name a state file");
   const lines: string[] = [];
   const env = options.env ?? process.env;
-  const ctx: SyncContext = { settings, env, log: (l) => lines.push(l), store: options.qualificationStore ?? new QualificationStore(settings.system ? "system" : "user", { env }), ...(options.pinFilesRun === undefined ? {} : { pinFilesRun: options.pinFilesRun }) };
+  const ctx: SyncContext = { settings, env, log: (l) => lines.push(l), store: options.qualificationStore ?? new QualificationStore(settings.system ? "system" : "user", { env }), ...(options.pinFilesRun === undefined ? {} : { pinFilesRun: options.pinFilesRun }), ...(options.lv2Version === undefined ? {} : { lv2Version: options.lv2Version }) };
   const state = readSyncState(settings.stateFile, ctx.log);
   const preconditionNow = once(options.precondition ?? (() => machinePrecondition(env)));
   const discovered = discoverSyncItems(settings, options.lv2Resolve ?? LILV_RESOLVE);
@@ -2440,6 +2757,7 @@ function addSummaries(a: SyncSummary, b: SyncSummary): SyncSummary {
     ...((b.descriptorsOwed ?? a.descriptorsOwed) === undefined ? {} : { descriptorsOwed: (b.descriptorsOwed ?? a.descriptorsOwed)! }),
     ...(a.refusedRecords === undefined && b.refusedRecords === undefined ? {} : { refusedRecords: [...(a.refusedRecords ?? []), ...(b.refusedRecords ?? [])] }),
     ...(b.rejudge === undefined ? (a.rejudge === undefined ? {} : { rejudge: a.rejudge }) : { rejudge: b.rejudge }),
+    ...((b.fillVersions ?? a.fillVersions) === undefined ? {} : { fillVersions: (b.fillVersions ?? a.fillVersions)! }),
     ...(b.memoryOnly === undefined ? (a.memoryOnly === undefined ? {} : { memoryOnly: a.memoryOnly }) : { memoryOnly: b.memoryOnly }),
     ...(b.isolatedOnly === undefined ? (a.isolatedOnly === undefined ? {} : { isolatedOnly: a.isolatedOnly }) : { isolatedOnly: b.isolatedOnly }),
     ...(b.poolOnly === undefined ? (a.poolOnly === undefined ? {} : { poolOnly: a.poolOnly }) : { poolOnly: b.poolOnly }),
@@ -2487,16 +2805,22 @@ async function runLocked(settings: SyncSettings, options: SyncRunOptions): Promi
   };
   const log = options.log ?? (() => {});
   const env = options.env ?? process.env;
-  log(options.rejudge === true ? "re-judge begins: nothing is measured" : options.memoryOnly === true ? "memory-only pass begins" : options.adapterOnly === true ? "adapter-only pass begins" : options.refreshOnly === true ? "pin refresh begins" : "sync run begins");
+  log(options.rejudge === true ? "re-judge begins: nothing is measured" : options.fillVersions === true ? "the versions of the CLAP records: nothing is measured" : options.memoryOnly === true ? "memory-only pass begins" : options.adapterOnly === true ? "adapter-only pass begins" : options.refreshOnly === true ? "pin refresh begins" : "sync run begins");
   {
     const started = Date.now();
     const dirs = [...settings.clapDirs, ...settings.lv2Dirs];
     const refusedRecords: string[] = [];
     const laterUnusable: { uri: string; reason: RequalifyReason }[] = [];
     const migratedRecords: string[] = [];
-    const ctx: SyncContext = { settings, env, log, refusedRecords, migratedRecords, laterUnusable, store: options.qualificationStore ?? new QualificationStore(settings.system ? "system" : "user", { env }), ...(options.pinFilesRun === undefined ? {} : { pinFilesRun: options.pinFilesRun }), ...(options.isolatedRunner === undefined ? {} : { isolatedRunner: options.isolatedRunner }), ...(options.poolRunner === undefined ? {} : { poolRunner: options.poolRunner }), ...(options.admissions === undefined ? {} : { admissions: options.admissions }), ...(options.underLoad === true ? { underLoad: true } : {}), ...(options.quietMachine === true ? { quietMachine: true } : {}) };
+    const ctx: SyncContext = { ...(options.idleFallback === true ? { idleFallback: true } : {}), settings, env, log, refusedRecords, migratedRecords, laterUnusable, store: options.qualificationStore ?? new QualificationStore(settings.system ? "system" : "user", { env }), ...(options.pinFilesRun === undefined ? {} : { pinFilesRun: options.pinFilesRun }), ...(options.lv2Version === undefined ? {} : { lv2Version: options.lv2Version }), ...(options.isolatedRunner === undefined ? {} : { isolatedRunner: options.isolatedRunner }), ...(options.poolRunner === undefined ? {} : { poolRunner: options.poolRunner }), ...(options.admissions === undefined ? {} : { admissions: options.admissions }), ...(options.underLoad === true ? { underLoad: true } : {}), ...(options.quietMachine === true ? { quietMachine: true } : {}) };
     // an absent base is an empty base layer (the store spec, section 6.1): said once a run, when the reader first says it
     ctx.store.whenBaseAbsent((path) => log(`qualification store: base-absent: ${path}: the base layer is empty; the ${ctx.store.scope} layer's records alone are read`));
+    if (options.fillVersions === true) {
+      const { items, problems } = discoverSyncItems({ clapDirs: settings.clapDirs, lv2Dirs: [] });
+      for (const p of problems) log(p);
+      const filled = fillVersions({ records: ctx.store.userRecords(), clapFiles: items.map((i) => join(i.root, i.files[0]!)), descriptorDir: settings.descriptorDir, env, budgetS: settings.budgetS, log, put: (key, record) => putRecord(ctx, key, record) });
+      return settled({ qualified: 0, skipped: 0, refused: 0, crashed: 0, hung: 0, unmeasured: 0, distributed: 0, seconds: (Date.now() - started) / 1000, fillVersions: filled, ...(refusedRecords.length === 0 ? {} : { refusedRecords }) });
+    }
     // the pins first, before the quiet wait and any measurement: an upgrade of plugin-hostd that collects more files
     // than the pins on disk hold refuses those plugins until their pins name them (plugin-qualification#239)
     const before = readSyncState(settings.stateFile, log);
@@ -2580,15 +2904,27 @@ async function runLocked(settings: SyncSettings, options: SyncRunOptions): Promi
       unreadable = problems.length > 0;
       const found = new Set(items.map((i) => i.key));
       const entries: Record<string, SyncEntry> = {};
+      // the pins this pass dropped as gone: a merge of the state a yielding sweep reads again must not bring them back
+      const dropped = new Set<string>();
       for (const [key, entry] of Object.entries(state.entries)) {
         if (found.has(key) || options.plugin !== undefined) entries[key] = entry;
         // a run scoped to some directories keeps what it did not scan: gone means not found where this run looked
         else if (!scannedBy(settings, entry)) {
           entries[key] = entry;
           if (pass === 0) log(`${key}: not under a directory this run scans; its pin is kept`);
-        } else log(`${key}: gone, its pin is dropped`);
+        } else {
+          dropped.add(key);
+          log(`${key}: gone, its pin is dropped`);
+        }
       }
       for (const item of items) {
+        // an asked plugin goes before this sweep: the lock is given way, and what it wrote into the state is read again
+        if ((await options.between?.()) === true) {
+          for (const [key, e] of Object.entries(readSyncState(settings.stateFile, log).entries)) {
+            if (!dropped.has(key) && !measuredThisRun.has(key) && JSON.stringify(entries[key]) !== JSON.stringify(e)) entries[key] = e;
+          }
+          state = { schema: SYNC_STATE_SCHEMA, entries };
+        }
         const asRecorded = recordedAsIs(item, entries[item.key]);
         // a pin that waits for the sync is settled by the run it waits in: its bytes are taken again, from the store when
         // the store has them, and never skipped as recorded (else the pin waits for ever and every run says so again)
@@ -2629,10 +2965,10 @@ async function runLocked(settings: SyncSettings, options: SyncRunOptions): Promi
           if ("decision" in migration) {
             const migrated = takeStored(ctx, item, migration.files, migration.decision);
             if (migrated !== undefined) {
-              if (!carriesOver(migration.decision)) log(`${item.key}: its record of elf-load/1 stands; the state follows it, nothing measured`);
+              if (!carriesOver(migration.decision) && migrated.sameVersion !== true) log(`${item.key}: its record of elf-load/1 stands; the state follows it, nothing measured`);
               const { distributed: _set, ...rest } = migrated;
               entries[item.key] = { ...rest, ...(was.distributed === undefined ? {} : { distributed: was.distributed }) };
-              if (item.format === "lv2") lv2Pinned.push(...migrated.plugins.filter((p) => p.pin !== undefined).map((p) => p.uri));
+              if (item.format === "lv2") lv2Pinned.push(...describedOf(migrated));
               state = { schema: SYNC_STATE_SCHEMA, entries };
               writeFileWhole(settings.stateFile, `${JSON.stringify(state, null, 1)}\n`);
               continue;
@@ -2671,7 +3007,7 @@ async function runLocked(settings: SyncSettings, options: SyncRunOptions): Promi
         const taken = options.force === true || !settings.distributed || unmigrated !== undefined ? undefined : takeStored(ctx, item, files);
         if (taken !== undefined) {
           entries[item.key] = taken;
-          if (item.format === "lv2") lv2Pinned.push(...taken.plugins.filter((p) => p.pin !== undefined).map((p) => p.uri));
+          if (item.format === "lv2") lv2Pinned.push(...describedOf(taken));
           count.distributed += taken.plugins.length;
           for (const p of taken.plugins) log(`stored: ${p.uri}: applied (${taken.distributed!})`);
           state = { schema: SYNC_STATE_SCHEMA, entries };
@@ -2728,7 +3064,9 @@ async function runLocked(settings: SyncSettings, options: SyncRunOptions): Promi
     for (const [why, n] of byMachine) if (n > 1) log(`${String(n)} plugins unmeasured by the machine (${why}); each is named above`);
     if (heldNoJack.size > 0) log(`${String(heldNoJack.size)} plugin${heldNoJack.size === 1 ? "" : "s"} left unmeasured by the machine (${NO_JACK_SERVER}) not measured again: no JACK server appeared and nothing else they need changed (${preconditionNow()})`);
     const [only] = byMachine.size === 1 ? [...byMachine] : [];
-    const machineFailure = only !== undefined && only[1] === measuredHere ? only[0] : undefined;
+    // an asked plugin the machine left unmeasured and the run did not measure again (nothing it needs changed) is still not
+    // measured: the ask ends as a failure of the machine, never as a run that went through with no record
+    const machineFailure = only !== undefined && only[1] === measuredHere ? only[0] : options.plugin !== undefined && heldNoJack.size > 0 ? NO_JACK_SERVER : undefined;
     if (machineFailure !== undefined) log(`every plugin this run measured was left unmeasured by the machine (${machineFailure}): the run failed`);
     if (migratedRecords.length > 0) log(`${String(migratedRecords.length)} record${migratedRecords.length === 1 ? "" : "s"} recorded as elf-load/1 from file/1 digests that are the installed files', none measured; the old rows are kept`);
     if (laterUnusable.length > 0) log(`${String(laterUnusable.length)} shipped record${laterUnusable.length === 1 ? "" : "s"} measured later than this machine's do${laterUnusable.length === 1 ? "es" : ""} not apply here, its own stand${laterUnusable.length === 1 ? "s" : ""}: ${laterUnusable.map((l) => `${l.uri} (${l.reason})`).join(", ")}`);
@@ -2798,6 +3136,16 @@ export function descriptorBatches(uris: readonly string[], size: number = LV2_DE
   for (let i = 0; i < once.length; i += size) out.push(once.slice(i, i + size));
   if (out.reduce((n, b) => n + b.length, 0) !== once.length) throw new Error("descriptor batches: a uri was lost or repeated");
   return out;
+}
+
+/**
+ * The plugins of an LV2 entry taken from the store whose descriptors are written: the pinned ones, and those on a record of the same version.
+ * PRE: the entry has its list of plugins; anything else is refused by a throw.
+ * POST: none: uris of the entry.
+ */
+function describedOf(entry: Pick<SyncEntry, "plugins" | "sameVersion">): string[] {
+  if (!Array.isArray(entry.plugins)) throw new TypeError("describedOf: an entry with its plugins is given");
+  return entry.plugins.filter((p) => p.pin !== undefined || entry.sameVersion === true).map((p) => p.uri);
 }
 
 /**

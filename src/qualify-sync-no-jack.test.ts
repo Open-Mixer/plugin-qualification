@@ -74,10 +74,10 @@ function otherBytesRecord(root: string): ReturnType<typeof storedFixture> {
   return { ...r, format: "lv2", uri: URI };
 }
 
-async function sync(m: ReturnType<typeof machine>, fake: FakeStore, hosts: AdmissionRuns, precondition: () => string) {
+async function sync(m: ReturnType<typeof machine>, fake: FakeStore, hosts: AdmissionRuns, precondition: () => string, extra: { readonly plugin?: string } = {}) {
   const lines: string[] = [];
   const summary = await runSync(m.settings, {
-    env: {}, log: (l) => lines.push(l), qualificationStore: new QualificationStore("user", { run: fake.run }), lv2Resolve: m.resolve, admissions: hosts, precondition,
+    ...extra, env: {}, log: (l) => lines.push(l), qualificationStore: new QualificationStore("user", { run: fake.run }), lv2Resolve: m.resolve, admissions: hosts, precondition,
     pinFilesRun: () => ({ status: 0, stdout: `root ${m.bundle}\nfile gate.so\nfile gate.ttl\nfile manifest.ttl\n`, stderr: "" }),
   });
   if (summary === undefined) throw new Error("the run held no lock");
@@ -86,6 +86,23 @@ async function sync(m: ReturnType<typeof machine>, fake: FakeStore, hosts: Admis
 
 const measuredAgain = (lines: readonly string[]): number => lines.filter((l) => l.endsWith("; measured again")).length;
 const binaryDiffers = (lines: readonly string[]): number => lines.filter((l) => l === `stored: ${URI}: binary differs`).length;
+
+describe("an asked plugin the machine left unmeasured for want of a JACK server ends as a failure of the machine, every time", () => {
+  it("two asks in a row: the first measures and fails, the second measures nothing (the plugin is held) and fails the same way, never a run that went through with no record", async () => {
+    const m = machine("asked-twice");
+    const fake = fakeStore({ base: [otherBytesRecord(m.root)] });
+    const hosts = noJackHosts();
+    const first = await sync(m, fake, hosts.runs, () => "no server", { plugin: URI });
+    expect(hosts.admitted()).toBe(1);
+    expect(first.summary.machineFailure).toBe(NO_JACK_SERVER);
+    const second = await sync(m, fake, hosts.runs, () => "no server", { plugin: URI });
+    expect(hosts.admitted()).toBe(1); // held: nothing measured again, as #264 wants
+    expect(second.summary.machineFailure, second.lines.join("\n")).toBe(NO_JACK_SERVER);
+    // and a sweep (no ask) over the held plugin is still a run that went through
+    const sweep = await sync(m, fake, hosts.runs, () => "no server");
+    expect(sweep.summary.machineFailure).toBeUndefined();
+  });
+});
 
 describe("a plugin the machine left unmeasured for want of a JACK server (#264)", () => {
   it("is measured once; the next run, with no JACK server appeared, measures nothing and says why in one line", async () => {

@@ -1,14 +1,19 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # The quick check of R-112 (plugin-qualify-spool(1)) as a SYSTEM service, for a host where nobody logs in and the audio
 # runs as a system service (a Zynthian: everything is root's, from system units), so the user unit
-# plugin-qualify-spool.service, which runs only while its user has a session, never runs. Installed, not enabled: the
-# device integrator enables it (systemctl enable --now plugin-qualify-spool-system.service). It runs as root and serves
-# root's spool, ~/.local/state/plugin-hostd/qualify under HOME=/root, the one the user unit of root names.
+# plugin-qualify-spool.service, which runs only while its user has a session, never runs. It runs exactly where the
+# system plugin-hostd.service runs: the package enables it (the preset, and the maintainer script on Debian) and it is
+# WantedBy plugin-hostd.service and PartOf it, so it starts, stops and restarts with that service; on a desktop, where only the user
+# plugin-hostd runs, the system service is never started and nothing here runs. It runs as root and serves root's spool,
+# ~/.local/state/plugin-hostd/qualify under HOME=/root, the one the user unit of root names.
 # The two units never serve one spool: the runner holds a lock beside the spool (src/spool-lock.ts), and a runner that
 # finds a live holder exits 75, which both units accept as success, so it is neither a failure nor restarted.
+# An administrator's `systemctl disable` or `mask` is kept: the package enables the unit once and never again.
 [Unit]
 Description=Answer plugin-hostd's quick-check requests (system service)
 Documentation=man:plugin-qualify-spool(1)
+# WantedBy only starts it with plugin-hostd.service; PartOf makes a stop or a restart of that service reach it too
+PartOf=plugin-hostd.service
 
 [Service]
 ExecStart=/usr/bin/node /usr/bin/plugin-qualify-spool
@@ -20,7 +25,12 @@ RestartPreventExitStatus=75
 Nice=19
 IOSchedulingClass=idle
 RestrictRealtime=yes
+# an out-of-memory kill takes the check that exceeded the limit (the runner records it as probe.memory-limit) and nothing
+# else: the default policy would stop the whole runner for a kill of one child. No MemoryHigh: measured in a booted
+# container, a check above memory.high is throttled and stalls (memory.events high 5439, max 0, oom 0 after 40 s) and ends by
+# its 600 s budget as a timeout, where MemoryMax alone kills it at once and the runner says probe.memory-limit.
+OOMPolicy=continue
 MemoryMax=1000M
 
 [Install]
-WantedBy=multi-user.target
+WantedBy=plugin-hostd.service

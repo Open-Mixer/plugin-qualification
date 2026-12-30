@@ -41,7 +41,7 @@ placement: share a process with other plugins, run alone in a process of its own
 | piece | what it is | where it lives |
 | --- | --- | --- |
 | `plugin-qualify` | the command you run: finds plugins, drives the runs, judges them, writes records | this repository (`bin/plugin-qualify.mjs`, `src/`) |
-| `plugin-qualify-sync` | keeps a record for every plugin installed on a machine, and measures again when a plugin's files change | this repository |
+| `plugin-qualify-sync` | keeps a record for every plugin installed on a machine, and measures again when a plugin's version is new or not known | this repository |
 | `plugin-hostd-probe` | the **runner**: starts a prober in its own process group under limits (wall clock, CPU time, memory, tasks, files), real-time priority and locked memory, and writes the **probe output**, the facts of the run with no verdict in it | plugin-hostd (`man plugin-hostd-probe`) |
 | `clap-qualify` | the **CLAP prober**: loads a `.clap` and runs each plugin in it headless | `native/clap-qualify.c` |
 | `lv2_measure` | the **LV2 measurer**: loads an LV2 plugin through lilv and runs it | `native/lv2-measure.c` |
@@ -370,8 +370,11 @@ A record is JSON, schema `plugin-qualify.qualification-record/1`, one per plugin
 Read it top to bottom:
 
 - **What was measured**: `plugin`, `testedVersion`, and `binary` with the SHA-256 of every file the host loads.
-  The record is about these bytes only. A rebuilt or upgraded plugin is a different binary and has no record until
-  it is measured again. `package` names the distribution package that owned the binary (null when none did).
+  The files say which build was measured. A rebuilt plugin of the same version keeps this record; a new version is
+  measured alone ([overview](overview.md), "The same version, rebuilt"). `testedVersion` is the version the plugin
+  states, to the letter: a CLAP plugin's `version` in its descriptor, an LV2 plugin's `minorVersion.microVersion`. A
+  plugin that states none has no `testedVersion`: it is not known, and nothing is guessed. `plugin-qualify` and `judge` read a CLAP plugin's from the installed file, and only
+  while it holds the bytes that were measured. `package` names the distribution package that owned the binary (null when none did).
 - **The verdicts**: one per host profile, with `rating`, `deciding` and every `reasons` entry with its
   `dimension`, `code` and figures (`params`). `arm` says whether the verdict follows a run under that host
   (`run`) or what the host's declaration makes of the probe output (`declaration`).
@@ -502,7 +505,7 @@ plugin-qualify compare urn:zamaudio:ZamComp
 ```
 
 **To keep every plugin on a machine qualified**, `plugin-qualify-sync` measures every installed plugin, and again
-each one whose files change, into the qualification store.
+each one whose version is new or not known, into the qualification store. A rebuild of the same version keeps its record.
 
 ## Where to go next
 

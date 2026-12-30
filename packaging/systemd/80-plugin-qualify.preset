@@ -2,5 +2,5 @@
 # Every plugin on the machine is qualified before it is met: after boot, after this install, and when one is installed.
 enable plugin-qualify-sync.timer
 enable plugin-qualify-sync.path
-# the quick-check runner as a system service is for a device integrator to enable (plugin-qualify-spool(1))
-disable plugin-qualify-spool-system.service
+# the quick-check runner as a system service runs where the system plugin-hostd.service runs (it is wanted by that unit)
+enable plugin-qualify-spool-system.service

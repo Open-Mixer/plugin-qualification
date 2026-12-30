@@ -114,7 +114,7 @@ static const clap_plugin_descriptor_t descriptor = {
   .url = "",
   .manual_url = "",
   .support_url = "",
-  .version = "1",
+  .version = "1.0-fixture",
   .description = "plugin-qualify fixture",
   .features = features,
 };

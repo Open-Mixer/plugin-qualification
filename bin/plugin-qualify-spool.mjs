@@ -8,12 +8,12 @@
  *
  *   plugin-qualify-spool [--once]    env: PLUGIN_QUALIFY_CONSOLE (http://127.0.0.1:8800/api),
  *                                    PLUGIN_QUALIFY_BUDGET_S (600), XDG_STATE_HOME
- *   the audio cpus: the console's, else `audio_cpus` of /etc/omx/qualify.conf (a host with no console)
+ *   the audio cpus: the console's, else `audio_cpus` of /etc/omx/qualify.conf, else derived from the machine (isolated cpus, pinned audio threads)
  */
 import { cpus } from "node:os";
 import { join } from "node:path";
 
-import { acquireSpoolLock, defaultProbe, learnAudioCpus, readSpoolConf, runSpoolOnce, SPOOL_HELD_EXIT } from "../dist/index.js";
+import { acquireSpoolLock, defaultProbe, deriveAudioCpus, learnAudioCpus, machinePrecondition, readSpoolConf, runSpoolOnce, sayOnce, SPOOL_HELD_EXIT } from "../dist/index.js";
 
 const state = join(process.env.XDG_STATE_HOME ?? join(process.env.HOME ?? "", ".local/state"), "plugin-hostd");
 const cfg = {
@@ -33,11 +33,17 @@ for (const sig of ["SIGTERM", "SIGINT"]) process.on(sig, () => process.exit(0));
 const base = process.env.PLUGIN_QUALIFY_CONSOLE ?? "http://127.0.0.1:8800/api";
 const once = process.argv.includes("--once");
 const online = cpus().map((_, i) => i);
+// a state is said once, when it changes: the loop runs every 5 s and a line each pass filled the journal
+const sayOnceCpus = sayOnce((line) => process.stderr.write(`plugin-qualify-spool: ${line}\n`));
+const notBefore = new Map();
 for (;;) {
-  const learned = await learnAudioCpus(base, readSpoolConf());
+  const learned = await learnAudioCpus(base, readSpoolConf(), fetch, () => deriveAudioCpus(online));
   const audio = learned.cpus;
-  if (learned.error !== undefined) process.stderr.write(`plugin-qualify-spool: ${learned.error}\n`);
-  const out = await runSpoolOnce(cfg, { audioCpus: () => audio, onlineCpus: () => online, probe: defaultProbe });
+  sayOnceCpus(`cpus:${learned.source}:${audio}:${learned.error}`,
+    `${learned.error === undefined ? "" : `${learned.error}; `}${audio === undefined
+      ? "the audio cpus are not known (no console, no audio_cpus, nothing isolated or pinned): checks run at idle priority on one cpu"
+      : `the audio cpus are ${audio.join(",")} (${learned.source}); checks run on the others`}`);
+  const out = await runSpoolOnce(cfg, { audioCpus: () => audio, onlineCpus: () => online, probe: defaultProbe, notBefore, precondition: () => machinePrecondition(process.env) });
   for (const o of out) process.stderr.write(`plugin-qualify-spool: ${JSON.stringify(o)}\n`);
   if (once) break;
   await new Promise((r) => setTimeout(r, 5000));

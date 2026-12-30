@@ -26,6 +26,7 @@ import { IN_PROCESS_TIER_HOST, ISOLATED_TIER_HOST } from "./qualification-record
 import type { PluginTarget } from "./loader.js";
 import { ADAPTER_RUN_HOSTS, SPAWNED_ADMISSIONS, noJackServerProblem, admitPlugin, admitUnderAdapter, admittedHostOf, type AdmissionRuns, type HostAdmission } from "./host-admission.js";
 import { judgeProbeOutput, judgmentVerdicts, type Judgment } from "./probe-judge.js";
+import { probeOutcome } from "./probe-domain.js";
 import { readProbeOutput, type ProbeOutput } from "./probe-output.js";
 import { budgetCells, gridCells, hostCells, runnerInvocations, type GridCell, type GridSpec, type RunnerInvocation } from "./measurement-grid.js";
 import type { MemoryBound } from "./memory-bound.js";
@@ -126,7 +127,8 @@ const loadNow = (): ProbeLoad => ({ loadavg1: Math.round(loadavg()[0]! * 100) / 
 /**
  * One run of the probe runner on a target, in a scratch directory of its own (removed after): the child measures the target at
  * the invocation's rates and quantum and writes its document, which is read and held to its schema.
- * PRE: none (a CLAP target without its `.clap` file, a runner that fails or a document refused throw {@link ProbeRunnerError}).
+ * PRE: none (a CLAP target without its `.clap` file, a runner that fails or was stopped, or a document refused throw
+ * {@link ProbeRunnerError}).
  * POST: the read output of the plugin asked for (its id is the target's), with the runner's stderr and whether it instantiated.
  */
 function runOne(target: PluginTarget, options: ProbeTargetOptions, invocation: RunnerInvocation): ProbedTarget {
@@ -198,6 +200,8 @@ function runOne(target: PluginTarget, options: ProbeTargetOptions, invocation: R
     if (read.output.plugin.id !== expectedId) {
       throw new ProbeRunnerError(`${tool} measured ${read.output.plugin.id} when asked for ${expectedId}: not judged as the plugin asked for`);
     }
+    // stopped from outside (the service, the user): nothing was learned of the plugin, so nothing of it is recorded
+    if (read.output.run.outcome === probeOutcome("probeCancelled")) throw new ProbeRunnerError(`${tool} was stopped while measuring ${target.uri}`);
     let stderr: Buffer[] = [];
     try {
       const said = readFileSync(log);

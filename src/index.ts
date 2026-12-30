@@ -37,6 +37,7 @@ export * from "./measurement-grid.js";
 export * from "./memory-bound.js";
 export * from "./probe-merge.js";
 export * from "./judge-cli.js";
+export { clapVersionReader, type StatedVersion } from "./fill-versions.js";
 export * from "./whole-file.js";
 export * from "./qualify-sync.js";
 export * from "./qualify-spool.js";

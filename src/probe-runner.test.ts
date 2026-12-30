@@ -347,6 +347,21 @@ describe("qualifyTargets: a pass over the targets", () => {
     expect(calls).toEqual([]);
   });
 
+  it("a run that was stopped is no measurement: no verdict of the plugin and no document to record", () => {
+    const stopped = (): string => {
+      const doc = JSON.parse(fixtureText("plugin-crash")) as { run: Record<string, unknown>; steps: Record<string, unknown>[]; crash?: unknown };
+      doc.run["outcome"] = "probe.cancelled";
+      doc.run["cancelledBy"] = "client";
+      for (const s of doc.steps) if (s["outcome"] === "probe.crashed") { s["outcome"] = "probe.cancelled"; delete s["signal"]; }
+      delete doc.crash;
+      return JSON.stringify(doc);
+    };
+    const pass = qualifyTargets([LV2], { rates: [48000], run: runner(stopped, 1).run, env: {}, profiles: [OPENMIXER_CONSOLE_PROFILE], admissions: HOSTS_ADMIT });
+    expect(pass.runs).toEqual([]);
+    expect(pass.verdicts[0]).toMatchObject({ measured: false, rating: "unknown", deciding: "not-measured" });
+    expect(pass.failures[0]?.problem).toMatch(/was stopped while measuring/);
+  });
+
   it("a run that crashed is a verdict of unsuitable, measured, deciding probe.crashed, and its document is kept", () => {
     // a crash is a verdict, never unknown (the owner's ruling of 2026-12-10, crash-verdict.test.ts)
     const { run } = runner(() => fixtureText("plugin-crash"), 1);

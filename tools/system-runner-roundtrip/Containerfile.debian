@@ -1,0 +1,3 @@
+# The image the system-runner round trip boots as a systemd machine (tools/system-runner-roundtrip.sh).
+FROM docker.io/library/debian:trixie
+RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends systemd systemd-sysv dpkg-dev nodejs git procps ca-certificates && rm -rf /var/lib/apt/lists/*

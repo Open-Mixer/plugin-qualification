@@ -15,7 +15,7 @@ import { runCwd, runHome, withRunHome } from "./run-home.js";
 const SRC = dirname(fileURLToPath(import.meta.url));
 
 /** The files whose spawns start a process that loads a plugin: a prober, a host, a step, a scanner. */
-const PLUGIN_SPAWNS = ["host-admission.ts", "clap-loader.ts", "qualify-sync.ts", "qualify-pool.ts", "qualify-isolated.ts"];
+const PLUGIN_SPAWNS = ["host-admission.ts", "clap-loader.ts", "clap-scan-run.ts", "qualify-pool.ts", "qualify-isolated.ts"];
 
 describe("the run's HOME", () => {
   it("is a scratch directory of this run under the temporary directory, the same for every call", () => {

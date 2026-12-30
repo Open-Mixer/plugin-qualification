@@ -7,6 +7,8 @@
  */
 import { readFileSync } from "node:fs";
 
+import { ensure } from "./contract-check.js";
+import { clapVersionReader, type StatedVersion } from "./fill-versions.js";
 import type { HostProfile } from "./host-profiles.js";
 import { judgeProbeOutput, judgmentVerdicts } from "./probe-judge.js";
 import { readProbeOutput, sha256Hex } from "./probe-output.js";
@@ -107,12 +109,17 @@ export interface JudgeFilesResult {
   readonly failures: readonly { readonly file: string; readonly problem: string }[];
 }
 
-/** Judge each file under every profile and put its record in the store; a file that does not read is a failure, and the others go on. */
+/**
+ * Judge each file under every profile and put its record in the store; a file that does not read is a failure, and the others go on.
+ * The record of a CLAP plugin gets the version its installed file states, when that file holds the bytes measured.
+ * PRE: none (no file is answered with nothing). POST: every file is a record or a failure (checked).
+ */
 export function judgeFiles(
   files: readonly string[],
-  options: { profiles: readonly HostProfile[]; store: QualificationStore; hostClass: string; read?: (path: string) => Buffer },
+  options: { profiles: readonly HostProfile[]; store: QualificationStore; hostClass: string; read?: (path: string) => Buffer; statedVersion?: StatedVersion },
 ): JudgeFilesResult {
   const read = options.read ?? ((p: string) => readFileSync(p));
+  const statedVersion = options.statedVersion ?? clapVersionReader(process.env, (l) => void process.stderr.write(`plugin-qualify judge: ${l}\n`));
   const verdicts: QualifyVerdict[] = [];
   const records: ShadowKey[] = [];
   const failures: { file: string; problem: string }[] = [];
@@ -131,7 +138,7 @@ export function judgeFiles(
     }
     const judgment = judgeProbeOutput(r.output, options.profiles);
     // the probe output is evidence the record names (file name, SHA-256, size); no copy of it is kept
-    const made = buildQualificationRecord(judgment, { file: probeCopyFileName(r.output), sha256: sha256Hex(bytes), bytes: bytes.length });
+    const made = buildQualificationRecord(judgment, { file: probeCopyFileName(r.output), sha256: sha256Hex(bytes), bytes: bytes.length }, [], undefined, undefined, statedVersion(r.output));
     const record = storedForm({ ...made, run: { id: r.output.run.id, steps: baseSteps(made) } });
     const key: ShadowKey = { sha256: record.binary.sha256, format: record.plugin.format, uri: record.plugin.id, offer: r.output.offer.id, hostClass: options.hostClass };
     try {
@@ -144,6 +151,7 @@ export function judgeFiles(
     records.push(key);
     verdicts.push(...judgmentVerdicts(judgment));
   }
+  ensure(records.length + failures.length === files.length, "judgeFiles: every file is a record or a failure");
   return { verdicts, records, failures };
 }
 

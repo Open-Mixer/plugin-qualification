@@ -23,6 +23,7 @@ import { readProbeOutput } from "./probe-output.js";
 import { storeExport } from "./store-export.support.js";
 import { prequalifierDepth, QualificationStore, SPAWNED_STORE } from "./qualification-store.js";
 import { defaultProbe, runSpoolOnce } from "./qualify-spool.js";
+import { LOCK_TAKEN_LINE } from "./qualify-sync.js";
 
 const WRITE = process.env["PLUGIN_QUALIFICATION_DB_WRITE"] ?? "plugin-qualification-db-write";
 const READ = process.env["PLUGIN_QUALIFICATION_DB"] ?? "plugin-qualification-db";
@@ -143,7 +144,7 @@ describe("a quick check that ends without figures is a refusal in the store, on 
     const files = [{ path: "z.ttl", sha256: "1".repeat(64) }, { path: "fx.so", sha256: "2".repeat(64) }];
     writeFileSync(join(spoolDir, "fx.request"), `uri ${uri}\n${files.map((f) => `file ${f.path} ${f.sha256}\n`).join("")}`);
     try {
-      const out = await runSpoolOnce({ spoolDir, budgetMs, quick: ["sh", "-c", ends], scope: "user" }, { audioCpus: () => [], onlineCpus: () => cpus().map((_, i) => i), probe: defaultProbe });
+      const out = await runSpoolOnce({ spoolDir, budgetMs, quick: ["sh", "-c", `echo '${LOCK_TAKEN_LINE}'; ${ends}`], scope: "user" }, { audioCpus: () => [], onlineCpus: () => cpus().map((_, i) => i), probe: defaultProbe });
       expect(out).toEqual([{ uri, refused: reason }]);
     } finally {
       vi.unstubAllEnvs();

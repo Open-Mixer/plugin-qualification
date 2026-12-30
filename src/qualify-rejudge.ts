@@ -420,6 +420,8 @@ const offerOf = (key: ShadowKey): readonly string[] => (key.offer === "custom" ?
  * The footprint of each plugin of the state, at `MEMORY_PASS_CELLS`, merged into the record its verdict for this run's host
  * came from. One plugin's failure is that plugin's; each record is written whole as its plugin ends, so a pass cut short
  * keeps what it finished, and a pass run again skips those unless `force`.
+ * PRE: none (a record the store does not hold is said in the log and counted as failed).
+ * POST: none: the counts of the plugins of this run. One whose files changed, or on a record of the same version, is in none.
  */
 export function memoryPass(ctx: SyncContext, state: SyncState, options: { readonly force?: boolean; readonly run?: ProbeRun } = {}): MemoryPassResult {
   const { memory, budgetS, memoryNotes } = ctx.settings;
@@ -430,6 +432,8 @@ export function memoryPass(ctx: SyncContext, state: SyncState, options: { readon
       ctx.log(`${key}: its files changed since it was measured; the sync measures it whole`);
       continue;
     }
+    // on a record of the same version: its files are not the record's, whose figures stay as they are
+    if (entry.sameVersion === true) continue;
     for (const plugin of entry.plugins) {
       if (plugin.record === undefined) continue;
       const record = ctx.store.record(plugin.record);

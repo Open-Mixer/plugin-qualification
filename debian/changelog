@@ -1,3 +1,26 @@
+plugin-qualification (0.29.1) unstable; urgency=medium
+
+  * debian: lintian is told why the system runner's unit is wanted by
+    plugin-hostd.service; 0.29.0's Debian packages were never published for
+    that warning
+
+ -- Pau Aliagas <linuxnow@gmail.com>  Wed, 30 Dec 2026 04:23:05 +0100
+
+plugin-qualification (0.29.0) unstable; urgency=medium
+
+  * A run that was stopped is no measurement and gives no verdict on the
+    plugin.
+  * A check that times out, or is killed for memory, is answered and not
+    lost.
+  * A record of a CLAP plugin carries the version of the plugin; plugin-
+    qualify-sync --fill-versions writes it into the older records.
+  * A rebuilt plugin of the same version keeps its older record, and a crash
+    of that version still counts.
+  * The quick check runs wherever plugin-hostd runs as a system service, and
+    waits for the sync's lock outside its own time.
+
+ -- Pau Aliagas <linuxnow@gmail.com>  Wed, 30 Dec 2026 02:51:36 +0100
+
 plugin-qualification (0.28.1) unstable; urgency=medium
 
   * A plugin that times out while loading is recorded in the store: the

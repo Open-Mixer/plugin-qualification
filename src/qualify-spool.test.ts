@@ -16,6 +16,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
+import { LOCK_TAKEN_LINE } from "./qualify-sync.js";
 import {
   audioCpusOf,
   learnAudioCpus,
@@ -61,6 +62,7 @@ afterEach(() => written.splice(0));
 const deps = (end: SpoolProbeEnd, extra: Partial<SpoolDeps> = {}): SpoolDeps => ({
   audioCpus: () => [0],
   onlineCpus: () => [0, 1, 2, 3],
+  recorded: () => true,
   probe: async () => end,
   noFigures: (request, reason) => (written.push([request.uri, reason]), undefined),
   ...extra,
@@ -74,12 +76,13 @@ describe("the spool request and the cpus it may run on", () => {
     expect(parseRequest(`file fx.clap ${SHA}\n`)).toBeUndefined();
   });
 
-  it("the audio cpus are the driver's and every worker's; the qualify cpus are the rest, and none known is a refusal to run", () => {
+  it("the audio cpus are the driver's and every worker's; the qualify cpus are the rest, and none known is one idle cpu, never a refusal", () => {
     expect(audioCpusOf({ driverCpu: 2, perWorker: [{ cpu: 3 }, { cpu: null }] })).toEqual([2, 3]);
     expect(audioCpusOf(null)).toBeUndefined();
     expect(isolationFor([2, 3], [0, 1, 2, 3])).toEqual({ ok: true, cpus: [0, 1] });
-    expect(isolationFor([0, 1, 2, 3], [0, 1, 2, 3]).ok).toBe(false);
-    expect(isolationFor(undefined, [0, 1]).ok).toBe(false);
+    expect(isolationFor([0, 1, 2, 3], [0, 1, 2, 3])).toMatchObject({ ok: true, cpus: [3] });
+    expect(isolationFor(undefined, [0, 1])).toMatchObject({ ok: true, cpus: [1], fallback: expect.stringContaining("not known") });
+    expect(isolationFor(undefined, [])).toEqual({ ok: false, error: "no cpu is online" });
   });
 
   it("the argv pins the cpus, idles the scheduler and the io", () => {
@@ -120,12 +123,38 @@ describe("a spool request is qualified into the store, never into the pins direc
     dirs.push(root);
     const said = join(root, "argv");
     const sync = join(root, "plugin-qualify-sync");
-    writeFileSync(sync, `#!/bin/sh\nprintf '%s\\n' "$@" > ${said}\n`, { mode: 0o755 });
+    writeFileSync(sync, `#!/bin/sh\necho '${LOCK_TAKEN_LINE}'\nprintf '%s\\n' "$@" > ${said}\n`, { mode: 0o755 });
     const iso = isolationFor([0], [0, 1]);
     if (!iso.ok) throw new Error(iso.error);
     const end = await defaultProbe({ uri: URI, files: [] }, iso, { spoolDir: root, budgetMs: 10_000, quick: [sync, "--system"], scope: "user" });
     expect(end).toEqual({ kind: "exited", code: 0 });
     expect(readFileSync(said, "utf8").trim().split("\n")).toEqual(["--system", "--plugin", URI]);
+  });
+
+  it.each([
+    { what: "past its budget", ends: "sleep 30", budgetMs: 300, end: { kind: "timeout" } },
+    { what: "killed for its memory", ends: "kill -KILL $$", budgetMs: 10_000, end: { kind: "memory-limit" } },
+    { what: "crashed", ends: "kill -SEGV $$", budgetMs: 10_000, end: { kind: "signaled", signal: "SIGSEGV" } },
+  ])("a check $what ends as that, without its words", async ({ ends, budgetMs, end }) => {
+    const iso = isolationFor([0], [0, 1]);
+    if (!iso.ok) throw new Error(iso.error);
+    expect(await defaultProbe({ uri: URI, files: [] }, iso, { spoolDir: tmpdir(), budgetMs, quick: ["sh", "-c", `echo '${LOCK_TAKEN_LINE}'; ${ends}`], scope: "user" })).toEqual(end);
+  });
+
+  it("the check is told it runs on the idle fallback, and only then", async () => {
+    const root = mkdtempSync(join(tmpdir(), "qualify-spool-env."));
+    dirs.push(root);
+    const said = join(root, "env");
+    const sync = join(root, "plugin-qualify-sync");
+    writeFileSync(sync, `#!/bin/sh\necho '${LOCK_TAKEN_LINE}'\necho "x$PLUGIN_QUALIFY_IDLE_FALLBACK" > ${said}\n`, { mode: 0o755 });
+    const cfg = { spoolDir: root, budgetMs: 10_000, quick: [sync], scope: "user" } as const;
+    const fallback = isolationFor(undefined, [0, 1]);
+    const known = isolationFor([0], [0, 1]);
+    if (!fallback.ok || !known.ok) throw new Error("isolation");
+    await defaultProbe({ uri: URI, files: [] }, fallback, cfg);
+    expect(readFileSync(said, "utf8").trim()).toBe("x1");
+    await defaultProbe({ uri: URI, files: [] }, known, cfg);
+    expect(readFileSync(said, "utf8").trim()).toBe("x");
   });
 
   it.each([
@@ -151,12 +180,12 @@ describe("a spool request is qualified into the store, never into the pins direc
     expect(storeKeyOf("lv2:lv2://host/x")).toEqual({ format: "lv2", uri: "lv2://host/x" });
   });
 
-  it("a run that failed otherwise, or a record the writer refused, leaves the store as it was", async () => {
+  it("a run that failed otherwise (exit 1: a record the writer refused) leaves the store as it was, and the request is tried again", async () => {
     const { cfg, files } = desk();
     const out = await runSpoolOnce(cfg, deps({ kind: "exited", code: 1 }));
-    expect(out).toEqual([{ uri: URI, unstored: "probe.refused-instantiation" }]);
+    expect(out).toEqual([{ uri: URI, deferred: expect.stringContaining("writer refused") }]);
     expect(written).toEqual([]);
-    expect(JSON.parse(readFileSync(join(files.spool, "fx-0001.verdict"), "utf8"))).toEqual({ uri: URI, stored: false, reason: "probe.refused-instantiation" });
+    expect(existsSync(join(files.spool, "fx-0001.verdict"))).toBe(false);
     const again = desk();
     const refused = await runSpoolOnce(again.cfg, deps({ kind: "timeout" }, { noFigures: () => "refused: no-figures-reason" }));
     expect(refused).toEqual([{ uri: URI, unstored: "probe.timeout" }]);
@@ -171,13 +200,13 @@ describe("a spool request is qualified into the store, never into the pins direc
     expect(runs).toBe(1);
   });
 
-  it("no known audio cpu set means no run, said and left for the next pass", async () => {
+  it("no known audio cpu set still answers the request: one idle cpu, a verdict written", async () => {
     const { cfg, files } = desk();
-    let runs = 0;
-    const out = await runSpoolOnce(cfg, deps({ kind: "timeout" }, { audioCpus: () => undefined, probe: async () => (runs++, { kind: "timeout" }) }));
-    expect(runs).toBe(0);
-    expect(out).toEqual([{ uri: URI, deferred: "the audio cpus are not known" }]);
-    expect(existsSync(join(files.spool, "fx-0001.verdict"))).toBe(false);
+    const ran: (readonly number[])[] = [];
+    const out = await runSpoolOnce(cfg, deps({ kind: "exited", code: 0 }, { audioCpus: () => undefined, probe: async (_r, iso) => (ran.push(iso.cpus), { kind: "exited", code: 0 }) }));
+    expect(ran).toEqual([[3]]);
+    expect(out).toEqual([{ uri: URI, stored: true }]);
+    expect(existsSync(join(files.spool, "fx-0001.verdict"))).toBe(true);
   });
 });
 
@@ -231,21 +260,21 @@ describe("a host with no console learns the audio cpus from qualify.conf (#239)"
     expect(out).toEqual([{ uri: URI, stored: true }]);
   });
 
-  it("no console and no setting: nothing known, and the request is deferred in the same words", async () => {
+  it("no console and no setting: nothing known, and the request is still answered on one idle cpu", async () => {
     for (const conf of [undefined, "# nothing\nbudget_s 60\n", "audio_cpus\n"]) {
       const got = await learnAudioCpus("http://x/api", conf, down);
       expect(got.cpus, String(conf)).toBeUndefined();
     }
     const { cfg } = desk();
-    const out = await runSpoolOnce(cfg, deps({ kind: "timeout" }, { audioCpus: () => undefined }));
-    expect(out).toEqual([{ uri: URI, deferred: "the audio cpus are not known" }]);
+    const out = await runSpoolOnce(cfg, deps({ kind: "exited", code: 0 }, { audioCpus: () => undefined }));
+    expect(out).toEqual([{ uri: URI, stored: true }]);
   });
 
   it("the console, when it answers, wins over the setting", async () => {
     expect(await learnAudioCpus("http://x/api", "audio_cpus 1-3\n", answers(2, [3]))).toEqual({ cpus: [2, 3], source: "console" });
   });
 
-  it("a setting that cannot be read is said, and is no cpu list: the request stays deferred", async () => {
+  it("a setting that cannot be read is said, and is no cpu list: the check still runs on one idle cpu", async () => {
     const bad = await learnAudioCpus("http://x/api", "audio_cpus 3-1\n", down);
     expect(bad.cpus).toBeUndefined();
     expect(bad.error).toMatch(/audio_cpus/);

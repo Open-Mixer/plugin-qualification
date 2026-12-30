@@ -20,6 +20,8 @@ RestartSec=10
 Nice=19
 IOSchedulingClass=idle
 RestrictRealtime=yes
+# an out-of-memory kill takes the check that exceeded the limit and nothing else (see the system unit)
+OOMPolicy=continue
 MemoryMax=1000M
 
 [Install]

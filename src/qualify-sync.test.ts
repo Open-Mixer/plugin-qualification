@@ -201,6 +201,8 @@ describe("the units the packages ship", () => {
     expect(unit("80-plugin-qualify.preset").split("\n").filter((l) => l.startsWith("enable "))).toEqual([
       "enable plugin-qualify-sync.timer",
       "enable plugin-qualify-sync.path",
+      // the system quick-check runner, wanted by plugin-hostd.service (#153)
+      "enable plugin-qualify-spool-system.service",
     ]);
   });
 
@@ -212,7 +214,11 @@ describe("the units the packages ship", () => {
         writeFileSync(join(dir, cmd), `#!/bin/sh\necho "${cmd} $*" >> "${dir}/calls"\ncase "$*" in *is-enabled*"${disabled || "nothing"}"*) exit 1 ;; esac\n`, { mode: 0o755 });
       }
       writeFileSync(join(dir, "calls"), "");
-      const r = spawnSync("/bin/sh", ["-c", scriptlet.replaceAll("/run/systemd/system", dir), "scriptlet", ...args], { encoding: "utf8", env: { PATH: `${dir}:/usr/bin:/bin` } });
+      // the enabling script of the system runner is tested on its own (system-runner-enable.test.ts): here it is a stand-in
+      const enabler = join(dir, "enable-system-runner");
+      writeFileSync(enabler, `#!/bin/sh\necho "enable-system-runner" >> "${dir}/calls"\n`, { mode: 0o755 });
+      const body = scriptlet.replaceAll("/run/systemd/system", dir).replaceAll("/usr/lib/plugin-qualify/enable-system-runner", enabler).replaceAll("%{_libexecdir}/%{tool}/enable-system-runner", enabler);
+      const r = spawnSync("/bin/sh", ["-c", body, "scriptlet", ...args], { encoding: "utf8", env: { PATH: `${dir}:/usr/bin:/bin` } });
       expect(r.stderr).toBe("");
       expect(r.status).toBe(0);
       return readFileSync(join(dir, "calls"), "utf8").split("\n").filter((l) => /start|daemon-reload/.test(l));
@@ -504,23 +510,37 @@ describe("a sweep over a good CLAP, one that crashes at load, one that hangs and
     expect(readdirSync(m.out).filter((f) => f.endsWith(".pins"))).toEqual([]);
   });
 
-  needs(tools, "touching a binary is no change; changing its bytes qualifies exactly that one again", () => {
+  /** The good CLAP with one letter of `text`, a string it holds once in a loaded segment, written over at `offset`. */
+  const patch = (text: string, offset: number, letter: string): void => {
     const good = join(m.clap, "rt-safe.clap");
+    const bytes = readFileSync(good);
+    const at = bytes.indexOf(text);
+    expect([at > 0, bytes.indexOf(text, at + 1)]).toEqual([true, -1]);
+    bytes[at + offset] = letter.charCodeAt(0);
+    writeFileSync(good, bytes);
+  };
+
+  needs(tools, "touching a binary is no change; other bytes of the same version keep the record measured, which gives them no pin", () => {
+    const good = join(m.clap, "rt-safe.clap");
+    const measured = fileSha256(good);
     const later = new Date(Date.now() + 5000);
     utimesSync(good, later, later);
     expect(sync(m.flags()).summary).toMatchObject({ qualified: 0, skipped: 4 });
     // bytes past the segments the loader maps leave the pin's digest (plugin-db's elf-load/1) as it was: no change
     appendFileSync(good, "\0");
     expect(sync(m.flags()).summary).toMatchObject({ qualified: 0, skipped: 4 });
-    // a byte the loader maps is one: a letter of the plugin's description, in .rodata (a loaded segment)
-    const bytes = readFileSync(good);
-    const at = bytes.indexOf("plugin-qualify fixture");
-    expect(at).toBeGreaterThan(0);
-    bytes[at + "plugin-qualify ".length] = 0x46; // "Fixture"
-    writeFileSync(good, bytes);
-    const r = sync(m.flags());
-    expect(r.summary).toEqual({ qualified: 1, skipped: 3, refused: 0, crashed: 0, hung: 0, unmeasured: 0 });
-    expect(pinsOf(m.out)[0]!.files[0]!.sha256).toBe(fileSha256(good));
+    // a byte the loader maps is one: a letter of the plugin's description
+    patch("plugin-qualify fixture", "plugin-qualify ".length, "F");
+    expect(sync(m.flags()).summary).toEqual({ qualified: 0, skipped: 3, refused: 0, crashed: 0, hung: 0, unmeasured: 0 });
+    const state = JSON.parse(readFileSync(join(m.out, "state.json"), "utf8")) as SyncState;
+    expect(state.entries[clapAddress(good)]).toMatchObject({ sameVersion: true, plugins: [{ outcome: "qualified", record: { sha256: measured } }] });
+    expect(pinsOf(m.out).map((p) => p!.uri)).toEqual([LV2_URI]);
+  });
+
+  needs(tools, "a new version is measured, exactly that plugin, and pinned by its own files", () => {
+    patch("1.0-fixture", 2, "1");
+    expect(sync(m.flags()).summary).toEqual({ qualified: 1, skipped: 3, refused: 0, crashed: 0, hung: 0, unmeasured: 0 });
+    expect(pinsOf(m.out)[0]!.files[0]!.sha256).toBe(fileSha256(join(m.clap, "rt-safe.clap")));
   });
 
   needs(tools, "a plugin removed loses its pin", () => {

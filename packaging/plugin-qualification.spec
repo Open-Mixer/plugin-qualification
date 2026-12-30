@@ -3,7 +3,7 @@
 # the commands and their directories keep the tool's name
 %global tool plugin-qualify
 Name: plugin-qualification
-Version:        0.28.1
+Version:        0.29.1
 Release: %{?omx_build}%{!?omx_build:1}%{?dist}
 License: GPL-3.0-or-later
 Summary: Find out whether an audio plugin is safe to run in a live mixing console
@@ -151,8 +151,10 @@ node packaging/watch-lists.mjs --path-unit packaging/systemd/plugin-qualify-sync
 install -m 0644 packaging/systemd/80-plugin-qualify.preset %{buildroot}%{_presetdir}/
 # the quick-check runner (plugin-qualification#221): a user service, since plugin-hostd runs as the console's user
 install -D -m 0644 packaging/systemd/plugin-qualify-spool.service %{buildroot}%{_userunitdir}/plugin-qualify-spool.service
-# the same runner as a system service (#241): installed, not enabled; the device integrator enables it
+# the same runner as a system service (#241): enabled by the package, wanted by the system plugin-hostd.service, so it
+# runs where that service runs; enable-system-runner enables it once
 install -m 0644 packaging/systemd/plugin-qualify-spool-system.service %{buildroot}%{_unitdir}/
+install -m 0755 packaging/enable-system-runner.sh %{buildroot}%{_libexecdir}/%{tool}/enable-system-runner
 install -D -m 0644 packaging/systemd/80-plugin-qualify-user.preset %{buildroot}%{_userpresetdir}/80-plugin-qualify.preset
 install -D -m 0644 packaging/systemd/plugin-qualify.tmpfiles.conf %{buildroot}%{_tmpfilesdir}/plugin-qualify.conf
 install -m 0755 packaging/trigger-scan.sh %{buildroot}%{_libexecdir}/%{tool}/trigger-scan
@@ -179,6 +181,8 @@ if [ -d /run/systemd/system ]; then
     if systemctl -q is-enabled "$unit" 2>/dev/null; then systemctl start "$unit" >/dev/null 2>&1 || :; fi
   done
 fi
+# the system quick-check runner, once (first install or the upgrade that brought it); after the reload above
+%{_libexecdir}/%{tool}/enable-system-runner || :
 
 # a plugin package installed, upgraded or removed in a declared system folder: one scan per transaction
 %transfiletriggerin -- %{plugin_dirs}
@@ -190,9 +194,11 @@ fi
 %preun
 %systemd_preun plugin-qualify-sync.timer plugin-qualify-sync.path plugin-qualify-sync.service
 %systemd_user_preun plugin-qualify-spool.service
+%systemd_preun plugin-qualify-spool-system.service
 
 %postun
 %systemd_postun plugin-qualify-sync.timer plugin-qualify-sync.path plugin-qualify-sync.service
+%systemd_postun_with_restart plugin-qualify-spool-system.service
 
 %files
 %license LICENSE
@@ -211,6 +217,8 @@ fi
 %{_unitdir}/plugin-qualify-sync.timer
 %{_unitdir}/plugin-qualify-sync.path
 %attr(0644,root,root) %{_unitdir}/plugin-qualify-spool-system.service
+%{_libexecdir}/%{tool}/enable-system-runner
+%ghost /var/lib/omx/system-runner-enabled
 %{_systemdgeneratordir}/plugin-qualify-sync-generator
 %{_presetdir}/80-plugin-qualify.preset
 %attr(0644,root,root) %{_userunitdir}/plugin-qualify-spool.service
@@ -332,6 +340,22 @@ the English source sentence.
 # END langpacks
 
 %changelog
+* Wed Dec 30 2026 Pau Aliagas <linuxnow@gmail.com> - 0.29.1-1
+- debian: lintian is told why the system runner's unit is wanted by plugin-
+  hostd.service; 0.29.0's Debian packages were never published for that
+  warning
+
+* Wed Dec 30 2026 Pau Aliagas <linuxnow@gmail.com> - 0.29.0-1
+- A run that was stopped is no measurement and gives no verdict on the
+  plugin.
+- A check that times out, or is killed for memory, is answered and not lost.
+- A record of a CLAP plugin carries the version of the plugin; plugin-
+  qualify-sync --fill-versions writes it into the older records.
+- A rebuilt plugin of the same version keeps its older record, and a crash
+  of that version still counts.
+- The quick check runs wherever plugin-hostd runs as a system service, and
+  waits for the sync's lock outside its own time.
+
 * Mon Dec 28 2026 Pau Aliagas <linuxnow@gmail.com> - 0.28.1-1
 - A plugin that times out while loading is recorded in the store: the domain
   (0.4.1) holds every step and result the program writes, so plugin-qualify-

@@ -283,7 +283,7 @@ describe("clap-qualify, live — the known RT-safe and RT-unsafe fixture plugins
     expect(atCap!.integrity.layout?.sha256).toMatch(/^[0-9a-f]{64}$/);
     const [over] = qualifyClap(join(FIXTURES, "params-2049.clap"), undefined, { rates: [QUALIFY_RATES[0]!] });
     expect(over!.integrity).toEqual({
-      version: "1",
+      version: "1.0-fixture",
       unmeasuredReason: "unpinnable",
       unmeasuredDetail: "more parameters than the host accepts (2048)",
     });

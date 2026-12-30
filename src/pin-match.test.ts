@@ -8,7 +8,7 @@
  */
 import { describe, expect, it } from "vitest";
 
-import { matchStored, pinOfStored, storedUri } from "./pin-match.js";
+import { givesPin, matchStored, pinOfStored, storedUri } from "./pin-match.js";
 import type { StoredResult } from "./qualification-store.js";
 import type { SyncItem } from "./qualify-sync.js";
 import { clapAddress } from "./hosting-suitability.js";
@@ -77,6 +77,7 @@ describe("C3: probe.sha256 decides nothing", () => {
   });
   it("an unpinnable record, or one with no layout, gives no whole pin", () => {
     const item = lv2Item(["manifest.ttl", "amp.so"]);
+    expect([r, { ...r, unpinnable: 1 as const }, { ...r, layout_scheme: null }, { ...r, layout_sha256: null }].map(givesPin)).toEqual([true, false, false, false]);
     expect(pinOfStored(item, { ...r, unpinnable: 1 }, "omx-clap-host")).toBeUndefined();
     expect(pinOfStored(item, { ...r, layout_scheme: null, layout_sha256: null }, "omx-clap-host")).toBeUndefined();
   });

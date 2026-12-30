@@ -10,7 +10,7 @@
 import "../dist/qualification-cli-start.js";
 import { readFileSync } from "node:fs";
 
-import { QualificationStore, SYNC_CONF, localeOf, parseSyncArgs, parseSyncConf, notOfferedLines, pluginCounts, pluginCountsLine, queueText, requalifyQueue, resolveSyncSettings, runSync, summaryLine, syncHelpText, textOf } from "../dist/index.js";
+import { LOCK_TAKEN_LINE, SYNC_EXIT_MACHINE, QualificationStore, SYNC_CONF, localeOf, parseSyncArgs, parseSyncConf, notOfferedLines, pluginCounts, pluginCountsLine, queueText, requalifyQueue, resolveSyncSettings, runSync, summaryLine, syncHelpText, textOf } from "../dist/index.js";
 
 const log = (line) => process.stderr.write(`plugin-qualify-sync: ${line}\n`);
 
@@ -66,7 +66,7 @@ log(
     `memory ${s.memory === undefined ? "unbounded" : `${String(s.memory.bytes)} bytes`}`,
 );
 try {
-  const summary = await runSync(s, { ...(parsed.args.plugin === undefined ? {} : { plugin: parsed.args.plugin, underLoad: parsed.args.underLoad }), quietMachine: parsed.args.quietMachine, force: parsed.args.force, wait: !parsed.args.noWait, refreshOnly: parsed.args.refreshPins, rejudge: parsed.args.rejudge, memoryOnly: parsed.args.memoryOnly, adapterOnly: parsed.args.adapterOnly, isolatedOnly: parsed.args.isolatedOnly, poolOnly: parsed.args.poolOnly, store: { system: parsed.args.system }, log });
+  const summary = await runSync(s, { ...(parsed.args.plugin === undefined ? {} : { plugin: parsed.args.plugin, underLoad: parsed.args.underLoad }), quietMachine: parsed.args.quietMachine, force: parsed.args.force, wait: !parsed.args.noWait, idleFallback: process.env.PLUGIN_QUALIFY_IDLE_FALLBACK === "1", onLocked: parsed.args.plugin === undefined ? undefined : () => process.stdout.write(`${LOCK_TAKEN_LINE}\n`), refreshOnly: parsed.args.refreshPins, rejudge: parsed.args.rejudge, fillVersions: parsed.args.fillVersions, memoryOnly: parsed.args.memoryOnly, adapterOnly: parsed.args.adapterOnly, isolatedOnly: parsed.args.isolatedOnly, poolOnly: parsed.args.poolOnly, store: { system: parsed.args.system }, log });
   if (summary !== undefined) {
     process.stdout.write(`${summaryLine(summary)}\n`);
     // the records counted per plugin over its offers: a CLAP plugin has a record per offer
@@ -75,7 +75,7 @@ try {
     // everything not taken is named, with its reason: each plugin none of whose records is offered, by reason
     for (const line of notOfferedLines(countedStore)) process.stdout.write(`${line}\n`);
     // every plugin left unmeasured by one reason of the machine: the run failed, and the unit says so (#192)
-    if (summary.machineFailure !== undefined) process.exit(1);
+    if (summary.machineFailure !== undefined) process.exit(SYNC_EXIT_MACHINE);
     // --plugin with a target no plugin on the search path is: the ask could not run
     if (summary.pluginAbsent !== undefined) process.exit(2);
     // a record the store's writer refused: skipped and named, every other stored and pinned (#205)

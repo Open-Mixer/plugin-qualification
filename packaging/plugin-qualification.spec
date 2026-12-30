@@ -3,7 +3,7 @@
 # the commands and their directories keep the tool's name
 %global tool plugin-qualify
 Name: plugin-qualification
-Version:        0.29.1
+Version:        0.29.2
 Release: %{?omx_build}%{!?omx_build:1}%{?dist}
 License: GPL-3.0-or-later
 Summary: Find out whether an audio plugin is safe to run in a live mixing console
@@ -340,6 +340,10 @@ the English source sentence.
 # END langpacks
 
 %changelog
+* Wed Dec 30 2026 Pau Aliagas <linuxnow@gmail.com> - 0.29.2-1
+- Asks for plugin-qualification-db 0.2.3 or newer, the first that takes the
+  package a record names.
+
 * Wed Dec 30 2026 Pau Aliagas <linuxnow@gmail.com> - 0.29.1-1
 - debian: lintian is told why the system runner's unit is wanted by plugin-
   hostd.service; 0.29.0's Debian packages were never published for that

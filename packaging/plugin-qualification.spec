@@ -3,7 +3,7 @@
 # the commands and their directories keep the tool's name
 %global tool plugin-qualify
 Name: plugin-qualification
-Version:        0.29.2
+Version:        0.29.3
 Release: %{?omx_build}%{!?omx_build:1}%{?dist}
 License: GPL-3.0-or-later
 Summary: Find out whether an audio plugin is safe to run in a live mixing console
@@ -340,6 +340,11 @@ the English source sentence.
 # END langpacks
 
 %changelog
+* Thu Dec 31 2026 Pau Aliagas <linuxnow@gmail.com> - 0.29.3-1
+- The spool runner goes on with the next request when one was removed after
+  the listing
+- The build writes the floor of the qualification store into the packages
+
 * Wed Dec 30 2026 Pau Aliagas <linuxnow@gmail.com> - 0.29.2-1
 - Asks for plugin-qualification-db 0.2.3 or newer, the first that takes the
   package a record names.

@@ -358,7 +358,8 @@ export async function runSpoolOnce(cfg: SpoolConfig, deps: SpoolDeps): Promise<S
 
 /**
  * The pass itself: see {@link runSpoolOnce}.
- * PRE: `cfg.spoolDir` is named. POST: the outcomes, one per request tried.
+ * PRE: `cfg.spoolDir` is named. POST: the outcomes, one per request tried; a request removed between the listing and its
+ * read is not tried and ends nothing (any other read error is thrown).
  */
 async function spoolPass(cfg: SpoolConfig, deps: SpoolDeps): Promise<SpoolOutcome[]> {
   if (cfg.spoolDir === "") throw new TypeError("spoolPass: the spool directory");
@@ -372,7 +373,14 @@ async function spoolPass(cfg: SpoolConfig, deps: SpoolDeps): Promise<SpoolOutcom
     const path = join(cfg.spoolDir, name);
     const verdictPath = path.replace(/\.request$/, ".verdict");
     if (existsSync(verdictPath)) continue;
-    const request = parseRequest(readFileSync(path, "utf8"));
+    let text: string;
+    try {
+      text = readFileSync(path, "utf8");
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === "ENOENT") continue; // the request was removed since the listing: the next one
+      throw e;
+    }
+    const request = parseRequest(text);
     if (request === undefined) continue;
     const iso = isolationFor(deps.audioCpus(), deps.onlineCpus());
     if (!iso.ok) {

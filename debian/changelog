@@ -1,3 +1,11 @@
+plugin-qualification (0.29.3) unstable; urgency=medium
+
+  * The spool runner goes on with the next request when one was removed
+    after the listing
+  * The build writes the floor of the qualification store into the packages
+
+ -- Pau Aliagas <linuxnow@gmail.com>  Thu, 31 Dec 2026 10:10:01 +0100
+
 plugin-qualification (0.29.2) unstable; urgency=medium
 
   * Asks for plugin-qualification-db 0.2.3 or newer, the first that takes

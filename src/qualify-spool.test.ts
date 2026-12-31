@@ -16,6 +16,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
+import { clapAddress } from "./hosting-suitability.js";
 import { LOCK_TAKEN_LINE } from "./qualify-sync.js";
 import {
   audioCpusOf,
@@ -109,6 +110,22 @@ describe("the process the runner starts, read back from /proc (sabotage: spawn i
 });
 
 describe("a spool request is qualified into the store, never into the pins directory", () => {
+  it("a request removed after the listing, while the first is checked, is passed over and the third is served", async () => {
+    const { cfg, files } = desk();
+    const other = (n: string): string => clapAddress(`/usr/lib/clap/${n}.clap`, `org.example.${n}`);
+    writeFileSync(join(files.spool, "fx-0002.request"), `uri ${other("two")}\nfile two.clap ${SHA}\n`);
+    writeFileSync(join(files.spool, "fx-0003.request"), `uri ${other("three")}\nfile three.clap ${SHA}\n`);
+    const tried: string[] = [];
+    const probe: SpoolDeps["probe"] = async (request) => {
+      tried.push(request.uri);
+      rmSync(join(files.spool, "fx-0002.request"), { force: true });
+      return { kind: "exited", code: 0, stdout: "" };
+    };
+    const out = await runSpoolOnce(cfg, deps({ kind: "exited", code: 0, stdout: "" }, { probe }));
+    expect(tried).toEqual([URI, other("three")]);
+    expect(out).toEqual([{ uri: URI, stored: true }, { uri: other("three"), stored: true }]);
+  });
+
   it("a check that ran to its end has put its record in the store: the pass says stored and writes no pin file", async () => {
     const { cfg, files } = desk();
     const out = await runSpoolOnce(cfg, deps({ kind: "exited", code: 0, stdout: "" }));
